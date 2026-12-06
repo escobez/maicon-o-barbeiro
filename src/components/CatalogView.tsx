@@ -7,6 +7,7 @@ import {
   Crown,
   Eye,
   Instagram,
+  Lock,
   MapPin,
   MessageCircle,
   Plus,
@@ -153,8 +154,8 @@ export function CatalogView({
               <span className="truncate">{shopProfile.addressShort}</span>
             </a>
 
-            {shopProfile.instagramHandle && (
-              <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              {shopProfile.instagramHandle && (
                 <a
                   href={shopProfile.instagramUrl || '#'}
                   target="_blank"
@@ -164,8 +165,17 @@ export function CatalogView({
                   <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>{shopProfile.instagramHandle}</span>
                 </a>
-              </div>
-            )}
+              )}
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                aria-label="Acesso restrito do barbeiro"
+                title="Acesso do barbeiro"
+                className="w-7 h-7 rounded-lg text-white/40 hover:text-white hover:bg-white/10 inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
           {/* Center Brand Identity */}
@@ -630,9 +640,10 @@ export function CatalogView({
         <button
           type="button"
           onClick={onOpenAdmin}
-          className="hover:text-[#52525B] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#A1A1AA] hover:text-[#111215] hover:bg-black/5 transition-colors cursor-pointer"
         >
-          Área restrita
+          <Lock className="w-3 h-3" aria-hidden="true" />
+          <span>Área do barbeiro</span>
         </button>
       </footer>
 

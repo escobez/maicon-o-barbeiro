@@ -716,6 +716,55 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
   }
 }
 
+function parseBookingDoc(id: string, data: Record<string, unknown>): BookingRecord {
+  return {
+    id,
+    customerName: String(data.customerName ?? ''),
+    customerPhone: String(data.customerPhone ?? ''),
+    customerBirthDate:
+      typeof data.customerBirthDate === 'string' ? data.customerBirthDate : undefined,
+    notes: typeof data.notes === 'string' ? data.notes : undefined,
+    serviceIds: Array.isArray(data.serviceIds) ? data.serviceIds.map(String) : [],
+    serviceNames: Array.isArray(data.serviceNames) ? data.serviceNames.map(String) : [],
+    totalPriceReais: Number(data.totalPriceReais ?? 0),
+    totalDurationMin: Number(data.totalDurationMin ?? 30),
+    date: String(data.date ?? ''),
+    startTime: String(data.startTime ?? ''),
+    primarySlotId: String(data.primarySlotId ?? ''),
+    slotIds: Array.isArray(data.slotIds) ? data.slotIds.map(String) : [],
+    barberName: String(data.barberName ?? DEFAULT_SHOP_PROFILE.barberName),
+    status: (data.status as BookingStatus) || 'confirmed',
+    createdAt: data.createdAt as Timestamp | undefined,
+    updatedAt: data.updatedAt as Timestamp | undefined,
+  };
+}
+
+export function subscribeAllAdminBookings(
+  onData: (bookings: BookingRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'bookings';
+  const q = query(collection(db, path), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => parseBookingDoc(d.id, d.data()));
+      items.sort((a, b) => {
+        const byDate = a.date.localeCompare(b.date);
+        return byDate !== 0 ? byDate : a.startTime.localeCompare(b.startTime);
+      });
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError) onError(wrapped as Error);
+      }
+    }
+  );
+}
+
 export function subscribeAdminBookingsForDate(
   dateIso: string,
   onData: (bookings: BookingRecord[]) => void,
@@ -726,29 +775,7 @@ export function subscribeAdminBookingsForDate(
   return onSnapshot(
     q,
     (snap) => {
-      const items: BookingRecord[] = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          customerName: String(data.customerName ?? ''),
-          customerPhone: String(data.customerPhone ?? ''),
-          customerBirthDate:
-            typeof data.customerBirthDate === 'string' ? data.customerBirthDate : undefined,
-          notes: typeof data.notes === 'string' ? data.notes : undefined,
-          serviceIds: Array.isArray(data.serviceIds) ? data.serviceIds.map(String) : [],
-          serviceNames: Array.isArray(data.serviceNames) ? data.serviceNames.map(String) : [],
-          totalPriceReais: Number(data.totalPriceReais ?? 0),
-          totalDurationMin: Number(data.totalDurationMin ?? 30),
-          date: String(data.date ?? ''),
-          startTime: String(data.startTime ?? ''),
-          primarySlotId: String(data.primarySlotId ?? ''),
-          slotIds: Array.isArray(data.slotIds) ? data.slotIds.map(String) : [],
-          barberName: String(data.barberName ?? DEFAULT_SHOP_PROFILE.barberName),
-          status: (data.status as BookingStatus) || 'confirmed',
-          createdAt: data.createdAt as Timestamp | undefined,
-          updatedAt: data.updatedAt as Timestamp | undefined,
-        };
-      });
+      const items = snap.docs.map((d) => parseBookingDoc(d.id, d.data()));
       items.sort((a, b) => a.startTime.localeCompare(b.startTime));
       onData(items);
     },

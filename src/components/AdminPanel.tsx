@@ -53,7 +53,7 @@ import {
   fetchAuthorizedAdminEmails,
   removeAuthorizedAdminEmail,
   saveShopConfig,
-  subscribeAdminBookingsForDate,
+  subscribeAllAdminBookings,
   subscribePlansCatalog,
   subscribeServicesCatalog,
   subscribeSlotsForDate,
@@ -93,6 +93,19 @@ interface AdminPanelProps {
 }
 
 type AdminTab = 'agenda' | 'bloqueios' | 'fotos' | 'catalogo' | 'loja' | 'config';
+type AgendaScope = 'upcoming' | 'all' | 'day';
+
+function formatShortBrDate(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function getRelativeDayPrefix(isoDate: string, todayIso: string, tomorrowIso: string): string {
+  if (isoDate === todayIso) return 'Hoje · ';
+  if (isoDate === tomorrowIso) return 'Amanhã · ';
+  return '';
+}
 
 const STATUS_META: Record<
   BookingStatus,
@@ -168,8 +181,9 @@ export function AdminPanel({
   const [authError, setAuthError] = useState('');
 
   const [activeTab, setActiveTab] = useState<AdminTab>('agenda');
+  const [agendaScope, setAgendaScope] = useState<AgendaScope>('upcoming');
   const [selectedDate, setSelectedDate] = useState<string>(() => toIsoDate(new Date()));
-  const [bookings, setBookings] = useState<BookingRecord[]>([]);
+  const [allBookings, setAllBookings] = useState<BookingRecord[]>([]);
   const [slots, setSlots] = useState<SlotRecord[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
@@ -287,14 +301,13 @@ export function AdminPanel({
     };
   }, [authReady, isAdminUser]);
 
-  // Subscribe to bookings and slots for the selected date when authenticated as admin
+  // Subscribe to ALL bookings in real time across every date so new appointments appear immediately on the dashboard
   useEffect(() => {
     if (!authReady || !isAdminUser) return;
     setLoadingData(true);
     knownBookingIdsRef.current = null;
 
-    const unsubBookings = subscribeAdminBookingsForDate(
-      selectedDate,
+    const unsubBookings = subscribeAllAdminBookings(
       (list) => {
         if (knownBookingIdsRef.current === null) {
           knownBookingIdsRef.current = new Set(list.map((b) => b.id));
@@ -309,11 +322,11 @@ export function AdminPanel({
             }
             const latest = fresh[0];
             showToast(
-              `Novo agendamento recebido: ${latest.customerName} às ${latest.startTime}!`
+              `Novo agendamento: ${latest.customerName} em ${formatShortBrDate(latest.date)} às ${latest.startTime}!`
             );
           }
         }
-        setBookings(list);
+        setAllBookings(list);
         setLoadingData(false);
       },
       () => {
@@ -321,12 +334,18 @@ export function AdminPanel({
       }
     );
 
+    return () => {
+      unsubBookings();
+    };
+  }, [authReady, isAdminUser]);
+
+  // Subscribe to availability slots for the selected date (used in Bloqueios and single-day view)
+  useEffect(() => {
+    if (!authReady || !isAdminUser) return;
     const unsubSlots = subscribeSlotsForDate(selectedDate, (list) => {
       setSlots(list);
     });
-
     return () => {
-      unsubBookings();
       unsubSlots();
     };
   }, [authReady, isAdminUser, selectedDate]);
@@ -407,21 +426,70 @@ export function AdminPanel({
     return map;
   }, [slots]);
 
+  const todayIso = useMemo(() => toIsoDate(new Date()), []);
+  const tomorrowIso = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return toIsoDate(d);
+  }, []);
+
+  const visibleBookings = useMemo(() => {
+    if (activeTab === 'bloqueios' || agendaScope === 'day') {
+      return allBookings.filter((b) => b.date === selectedDate);
+    }
+    if (agendaScope === 'upcoming') {
+      return allBookings.filter((b) => b.date >= todayIso);
+    }
+    return allBookings;
+  }, [activeTab, agendaScope, allBookings, selectedDate, todayIso]);
+
+  const groupedBookings = useMemo(() => {
+    const map = new Map<string, BookingRecord[]>();
+    for (const b of visibleBookings) {
+      const arr = map.get(b.date);
+      if (arr) arr.push(b);
+      else map.set(b.date, [b]);
+    }
+    const entries = Array.from(map.entries()).map(([date, items]) => ({
+      date,
+      items: items.sort((a, b) => a.startTime.localeCompare(b.startTime)),
+      activeRevenue: items
+        .filter((i) => i.status === 'confirmed' || i.status === 'completed')
+        .reduce((sum, i) => sum + i.totalPriceReais, 0),
+    }));
+
+    // Keep today & upcoming dates first chronologically, then past dates most-recent-first
+    const upcoming = entries
+      .filter((e) => e.date >= todayIso)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const past = entries
+      .filter((e) => e.date < todayIso)
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    return [...upcoming, ...past];
+  }, [visibleBookings, todayIso]);
+
   const kpis = useMemo(() => {
-    const active = bookings.filter(
+    const active = visibleBookings.filter(
       (b) => b.status === 'confirmed' || b.status === 'completed'
     );
-    const completed = bookings.filter((b) => b.status === 'completed');
+    const completed = visibleBookings.filter((b) => b.status === 'completed');
     const revenue = active.reduce((sum, b) => sum + b.totalPriceReais, 0);
+    const todayActiveCount = allBookings.filter(
+      (b) => b.date === todayIso && (b.status === 'confirmed' || b.status === 'completed')
+    ).length;
     const occupiedCount = slots.length;
     const freeCount = Math.max(0, allDayTimes.length - occupiedCount);
+    const daysCount = new Set(active.map((b) => b.date)).size;
     return {
       totalActive: active.length,
       completedCount: completed.length,
+      todayActiveCount,
       revenue,
       freeCount,
+      daysCount,
     };
-  }, [bookings, slots, allDayTimes]);
+  }, [visibleBookings, allBookings, todayIso, slots, allDayTimes]);
 
   const handleStatusChange = async (booking: BookingRecord, next: BookingStatus) => {
     setActionBusyId(booking.id);
@@ -740,7 +808,7 @@ export function AdminPanel({
                 </div>
               </div>
 
-              {showDateControls && (
+              {(activeTab === 'bloqueios' || (activeTab === 'agenda' && agendaScope === 'day')) && (
                 <div className="flex items-center gap-2 bg-white rounded-xl border border-[#E5E7EB] p-1.5 self-start lg:self-auto shrink-0">
                   <button
                     type="button"
@@ -782,27 +850,49 @@ export function AdminPanel({
             {showDateControls && (
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4">
-                  <p className="text-xs text-[#71717A]">Agendamentos ativos</p>
+                  <p className="text-xs text-[#71717A]">
+                    {activeTab === 'agenda' && agendaScope === 'upcoming'
+                      ? 'Próximos agendamentos'
+                      : activeTab === 'agenda' && agendaScope === 'all'
+                      ? 'Total de agendamentos'
+                      : 'Agendamentos no dia'}
+                  </p>
                   <p className="mt-1 font-mono tabular-nums text-2xl font-bold text-[#111215]">
                     {kpis.totalActive}
                   </p>
                 </div>
                 <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4">
-                  <p className="text-xs text-[#71717A]">Concluídos</p>
+                  <p className="text-xs text-[#71717A]">
+                    {activeTab === 'agenda' && agendaScope !== 'day'
+                      ? 'Agendados para hoje'
+                      : 'Concluídos'}
+                  </p>
                   <p className="mt-1 font-mono tabular-nums text-2xl font-bold text-[#16A34A]">
-                    {kpis.completedCount}
+                    {activeTab === 'agenda' && agendaScope !== 'day'
+                      ? kpis.todayActiveCount
+                      : kpis.completedCount}
                   </p>
                 </div>
                 <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4">
-                  <p className="text-xs text-[#71717A]">Previsto no dia</p>
+                  <p className="text-xs text-[#71717A]">
+                    {activeTab === 'agenda' && agendaScope !== 'day'
+                      ? 'Previsto geral'
+                      : 'Previsto no dia'}
+                  </p>
                   <p className="mt-1 font-mono tabular-nums text-2xl font-bold text-[#111215]">
                     {formatCurrency(kpis.revenue)}
                   </p>
                 </div>
                 <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4">
-                  <p className="text-xs text-[#71717A]">Horários livres</p>
+                  <p className="text-xs text-[#71717A]">
+                    {activeTab === 'agenda' && agendaScope !== 'day'
+                      ? 'Dias com agenda'
+                      : 'Horários livres'}
+                  </p>
                   <p className="mt-1 font-mono tabular-nums text-2xl font-bold text-[#111215]">
-                    {kpis.freeCount}
+                    {activeTab === 'agenda' && agendaScope !== 'day'
+                      ? kpis.daysCount
+                      : kpis.freeCount}
                   </p>
                 </div>
               </div>
@@ -816,57 +906,138 @@ export function AdminPanel({
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
               >
-            {/* ==================== TAB 1: AGENDA DO DIA ==================== */}
+            {/* ==================== TAB 1: AGENDA GERAL E POR DIA ==================== */}
             {activeTab === 'agenda' && (
               <section className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#F0F1F3] flex items-center justify-between gap-2">
+                <div className="px-5 py-4 border-b border-[#F0F1F3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-base font-bold text-[#111215]">
-                      {formatDateLongPt(selectedDate)}
+                      {agendaScope === 'upcoming'
+                        ? 'Agendamentos Gerais (Próximos dias)'
+                        : agendaScope === 'all'
+                        ? 'Todos os Agendamentos'
+                        : formatDateLongPt(selectedDate)}
                     </h2>
                     <p className="text-xs text-[#71717A]">
-                      Atualização em tempo real conforme clientes agendam pelo link
+                      Novos agendamentos de qualquer data aparecem aqui automaticamente na hora
                     </p>
                   </div>
-                  <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#71717A]">
-                    {shopConfig.soundAlerts !== false ? (
-                      <>
-                        <Bell className="w-3.5 h-3.5 text-[#16A34A]" />
-                        Alerta sonoro ligado
-                      </>
-                    ) : (
-                      <>
-                        <BellOff className="w-3.5 h-3.5 text-[#A1A1AA]" />
-                        Alerta sonoro desligado
-                      </>
-                    )}
-                  </span>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    {/* Agenda Scope Filter */}
+                    <div
+                      role="group"
+                      aria-label="Filtrar agendamentos"
+                      className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F4F5F7] border border-[#E5E7EB]"
+                    >
+                      {(
+                        [
+                          { id: 'upcoming', label: 'Próximos' },
+                          { id: 'all', label: 'Todos' },
+                          { id: 'day', label: 'Por dia' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setAgendaScope(opt.id)}
+                          className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                            agendaScope === opt.id
+                              ? 'bg-[#111215] text-white'
+                              : 'text-[#52525B] hover:text-[#111215]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <span className="hidden md:inline-flex items-center gap-1.5 text-xs text-[#71717A]">
+                      {shopConfig.soundAlerts !== false ? (
+                        <>
+                          <Bell className="w-3.5 h-3.5 text-[#16A34A]" />
+                          Alerta ligado
+                        </>
+                      ) : (
+                        <>
+                          <BellOff className="w-3.5 h-3.5 text-[#A1A1AA]" />
+                          Alerta desligado
+                        </>
+                      )}
+                    </span>
+                  </div>
                 </div>
 
                 {loadingData ? (
                   <div className="p-8 text-center text-sm text-[#71717A]">
                     Carregando agenda...
                   </div>
-                ) : bookings.length === 0 ? (
-                  <div className="p-10 text-center space-y-1.5">
+                ) : groupedBookings.length === 0 ? (
+                  <div className="p-10 text-center space-y-2">
                     <Calendar className="w-8 h-8 text-[#A1A1AA] mx-auto" />
                     <p className="font-display text-sm font-bold text-[#111215]">
-                      Nenhum agendamento nesta data
+                      {agendaScope === 'day'
+                        ? 'Nenhum agendamento nesta data'
+                        : agendaScope === 'upcoming'
+                        ? 'Nenhum agendamento futuro no momento'
+                        : 'Nenhum agendamento registrado ainda'}
                     </p>
                     <p className="text-xs text-[#71717A]">
-                      Quando um cliente marcar um horário para este dia, ele aparecerá aqui na hora.
+                      Assim que qualquer cliente agendar pelo link (para hoje ou qualquer outro dia), ele aparecerá aqui na hora.
                     </p>
+                    {agendaScope === 'upcoming' && allBookings.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAgendaScope('all')}
+                        className="mt-2 min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D4D4D8] text-xs font-semibold text-[#111215] hover:bg-[#F4F5F7] cursor-pointer"
+                      >
+                        Ver histórico anterior ({allBookings.length})
+                      </button>
+                    )}
                   </div>
                 ) : (
-                  <div className="divide-y divide-[#F0F1F3]">
-                    {bookings.map((b) => {
-                      const statusStyle = STATUS_META[b.status] ?? STATUS_META.confirmed;
-                      const busy = actionBusyId === b.id;
+                  <div className="divide-y divide-[#E5E7EB]">
+                    {groupedBookings.map((group) => {
+                      const dayPrefix = getRelativeDayPrefix(group.date, todayIso, tomorrowIso);
+                      const isPastDay = group.date < todayIso;
                       return (
-                        <div
-                          key={b.id}
-                          className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                        >
+                        <div key={group.date}>
+                          {/* Day Group Header */}
+                          <div
+                            className={`px-4 sm:px-5 py-2.5 border-b border-[#F0F1F3] flex flex-wrap items-center justify-between gap-2 ${
+                              group.date === todayIso
+                                ? 'bg-[#111215]/[0.04]'
+                                : isPastDay
+                                ? 'bg-[#FAFAFB] opacity-80'
+                                : 'bg-[#FAFAFB]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 text-xs sm:text-sm font-display font-bold text-[#111215]">
+                              <Calendar className="w-3.5 h-3.5 text-[#52525B]" aria-hidden="true" />
+                              <span>
+                                {dayPrefix}
+                                {formatDateLongPt(group.date)}
+                              </span>
+                            </div>
+                            <div className="text-xs text-[#52525B] font-mono tabular-nums">
+                              {group.items.length}{' '}
+                              {group.items.length === 1 ? 'agendamento' : 'agendamentos'} ·{' '}
+                              <span className="font-semibold text-[#111215]">
+                                {formatCurrency(group.activeRevenue)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Bookings inside this day */}
+                          <div className="divide-y divide-[#F0F1F3]">
+                            {group.items.map((b) => {
+                              const statusStyle = STATUS_META[b.status] ?? STATUS_META.confirmed;
+                              const busy = actionBusyId === b.id;
+                              return (
+                                <div
+                                  key={b.id}
+                                  className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                                >
                           <div className="flex items-start gap-4 min-w-0">
                             <div className="px-3 py-2 rounded-xl bg-[#F4F5F7] text-center shrink-0">
                               <p className="font-mono tabular-nums text-base font-bold text-[#111215]">
@@ -965,6 +1136,10 @@ export function AdminPanel({
                                 Cancelar
                               </button>
                             )}
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       );

@@ -1,0 +1,6 @@
+{
+  "name": "Barbearia Maicon Douglas — Agendamento Online",
+  "description": "Agende seu corte masculino, degradê, freestyle, barba, alisamento, botox capilar ou plano mensal na Barbearia Maicon Douglas no Jardim Peri, São Paulo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

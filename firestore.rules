@@ -1,0 +1,194 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlotId(id) {
+      return id is string && id.size() == 16 && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}$');
+    }
+
+    function slotIdMatchesDateTime(slotId, dateStr, timeStr) {
+      return slotId[0:10] == dateStr &&
+        slotId[11:13] == timeStr[0:2] &&
+        slotId[14:16] == timeStr[3:5];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'chrisawsamz2026@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidSlot(data) {
+      return data.keys().hasAll(['date', 'time', 'kind', 'createdAt']) &&
+        data.keys().hasOnly(['date', 'time', 'kind', 'bookingId', 'reason', 'createdAt']) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.time is string && data.time.size() == 5 && data.time.matches('^[0-9]{2}:[0-9]{2}$') &&
+        data.kind is string && data.kind in ['booking', 'blocked'] &&
+        (!('bookingId' in data) || (data.bookingId is string && isValidId(data.bookingId))) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'customerName', 'customerPhone', 'serviceIds', 'serviceNames',
+          'totalPriceReais', 'totalDurationMin', 'date', 'startTime',
+          'primarySlotId', 'slotIds', 'barberName', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'customerName', 'customerPhone', 'customerBirthDate', 'notes',
+          'serviceIds', 'serviceNames', 'totalPriceReais', 'totalDurationMin',
+          'date', 'startTime', 'primarySlotId', 'slotIds', 'barberName',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
+        data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20 &&
+        data.customerPhone.matches('^[0-9()\\s+\\-]+$') &&
+        (!('customerBirthDate' in data) || (data.customerBirthDate is string && data.customerBirthDate.size() <= 20)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+        data.serviceIds is list && data.serviceIds.size() >= 1 && data.serviceIds.size() <= 10 &&
+        data.serviceIds[0] is string && data.serviceIds[0].size() >= 1 && data.serviceIds[0].size() <= 64 &&
+        data.serviceNames is list && data.serviceNames.size() >= 1 && data.serviceNames.size() <= 10 &&
+        data.serviceNames[0] is string && data.serviceNames[0].size() >= 1 && data.serviceNames[0].size() <= 100 &&
+        data.totalPriceReais is number && data.totalPriceReais >= 0 && data.totalPriceReais <= 5000 &&
+        data.totalDurationMin is number && data.totalDurationMin >= 5 && data.totalDurationMin <= 360 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.startTime is string && data.startTime.size() == 5 && data.startTime.matches('^[0-9]{2}:[0-9]{2}$') &&
+        isValidSlotId(data.primarySlotId) &&
+        slotIdMatchesDateTime(data.primarySlotId, data.date, data.startTime) &&
+        data.slotIds is list && data.slotIds.size() >= 1 && data.slotIds.size() <= 12 &&
+        data.slotIds[0] is string && isValidSlotId(data.slotIds[0]) &&
+        data.barberName is string && data.barberName.size() >= 2 && data.barberName.size() <= 60 &&
+        data.status is string && data.status in ['confirmed', 'completed', 'cancelled', 'no_show'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShopConfig(data) {
+      return data.keys().hasAll(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'updatedAt']) &&
+        data.keys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'updatedAt']) &&
+        data.openDays is list && data.openDays.size() >= 1 && data.openDays.size() <= 7 &&
+        data.openDays[0] is int && data.openDays[0] >= 0 && data.openDays[0] <= 6 &&
+        data.openHour is string && data.openHour.size() == 5 && data.openHour.matches('^[0-9]{2}:[0-9]{2}$') &&
+        data.closeHour is string && data.closeHour.size() == 5 && data.closeHour.matches('^[0-9]{2}:[0-9]{2}$') &&
+        data.slotIntervalMin is int && data.slotIntervalMin in [15, 30, 45, 60] &&
+        (!('notice' in data) || (data.notice is string && data.notice.size() <= 200)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'name', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'name', 'role', 'createdAt']) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.role is string && data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Public zero-PII availability slots
+    match /slots/{slotId} {
+      allow get: if isValidSlotId(slotId);
+      allow list: if resource.data.date is string && resource.data.date.size() == 10;
+      allow create: if isValidSlotId(slotId) &&
+        isValidSlot(incoming()) &&
+        slotIdMatchesDateTime(slotId, incoming().date, incoming().time) &&
+        incoming().createdAt == request.time &&
+        (
+          (
+            incoming().kind == 'booking' &&
+            'bookingId' in incoming() &&
+            existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+          ) ||
+          (
+            isAdmin() &&
+            incoming().kind == 'blocked'
+          )
+        );
+      allow update: if isAdmin() &&
+        isValidSlotId(slotId) &&
+        isValidSlot(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().date == existing().date &&
+        incoming().time == existing().time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['kind', 'reason']);
+      allow delete: if isAdmin() && isValidSlotId(slotId);
+    }
+
+    // 2. Private customer bookings (PII isolated strictly to verified admins)
+    match /bookings/{bookingId} {
+      allow get: if isAdmin() && isValidId(bookingId);
+      allow list: if isAdmin();
+      allow create: if isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        incoming().status == 'confirmed' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/slots/$(incoming().primarySlotId));
+      allow update: if isAdmin() &&
+        isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(bookingId);
+    }
+
+    // 3. Barbershop operating hours & configuration
+    match /shopConfig/{configId} {
+      allow get: if configId == 'main';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        configId == 'main' &&
+        isValidShopConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        configId == 'main' &&
+        isValidShopConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 4. Barber Admin Registry
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(uid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+  }
+}

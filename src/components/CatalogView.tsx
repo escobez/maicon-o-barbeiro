@@ -1,0 +1,620 @@
+import { useMemo, useState } from 'react';
+import {
+  Calendar,
+  Check,
+  Clock,
+  Crown,
+  Eye,
+  Instagram,
+  MapPin,
+  MessageCircle,
+  Plus,
+  Scissors,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wind,
+} from 'lucide-react';
+import {
+  formatCurrency,
+  formatCurrencyCompact,
+  formatDuration,
+  MONTHLY_PLANS,
+  SERVICE_CATEGORIES,
+  SERVICES,
+  SHOP_INFO,
+  type BarbershopService,
+  type ServiceCategoryId,
+} from '../data/catalog';
+import {
+  buildPlanWhatsAppUrl,
+  getLiveOpenStatus,
+  WEEKDAY_NAMES_SHORT,
+  type ShopConfigData,
+} from '../utils/scheduling';
+import { ServiceDetailModal } from './ServiceDetailModal';
+import { ServiceImage } from './ServiceImage';
+
+interface CatalogViewProps {
+  shopConfig: ShopConfigData;
+  selectedServiceIds: string[];
+  onToggleService: (serviceId: string) => void;
+  onStartBooking: (preselectId?: string) => void;
+  onOpenAdmin: () => void;
+}
+
+type FilterTab = 'todos' | ServiceCategoryId | 'planos';
+
+export function CatalogView({
+  shopConfig,
+  selectedServiceIds,
+  onToggleService,
+  onStartBooking,
+  onOpenAdmin,
+}: CatalogViewProps) {
+  const [activeFilter, setActiveFilter] = useState<FilterTab>('todos');
+  const [previewService, setPreviewService] = useState<BarbershopService | null>(null);
+
+  const liveStatus = useMemo(() => getLiveOpenStatus(shopConfig), [shopConfig]);
+
+  const selectedServices = useMemo(
+    () => SERVICES.filter((s) => selectedServiceIds.includes(s.id)),
+    [selectedServiceIds]
+  );
+
+  const totalPrice = useMemo(
+    () => selectedServices.reduce((sum, s) => sum + s.priceReais, 0),
+    [selectedServices]
+  );
+
+  const totalDuration = useMemo(
+    () => selectedServices.reduce((sum, s) => sum + s.durationMin, 0),
+    [selectedServices]
+  );
+
+  const openDaysLabel = useMemo(() => {
+    const sorted = [...shopConfig.openDays].sort((a, b) => a - b);
+    if (sorted.length === 5 && sorted[0] === 2 && sorted[4] === 6) {
+      return `Terça a Sábado · ${shopConfig.openHour} às ${shopConfig.closeHour}`;
+    }
+    if (sorted.length === 6 && sorted[0] === 1 && sorted[5] === 6) {
+      return `Segunda a Sábado · ${shopConfig.openHour} às ${shopConfig.closeHour}`;
+    }
+    if (sorted.length === 7) {
+      return `Todos os dias · ${shopConfig.openHour} às ${shopConfig.closeHour}`;
+    }
+    return `${sorted.map((d) => WEEKDAY_NAMES_SHORT[d]).join(', ')} · ${shopConfig.openHour} às ${shopConfig.closeHour}`;
+  }, [shopConfig]);
+
+  const visibleCategories = useMemo(() => {
+    if (activeFilter === 'planos') return [];
+    if (activeFilter === 'todos') return SERVICE_CATEGORIES;
+    return SERVICE_CATEGORIES.filter((c) => c.id === activeFilter);
+  }, [activeFilter]);
+
+  const showPlans = activeFilter === 'todos' || activeFilter === 'planos';
+
+  const getCategoryIcon = (catId: ServiceCategoryId) => {
+    switch (catId) {
+      case 'cortes':
+        return <Scissors className="w-4 h-4 text-[#111215]" aria-hidden="true" />;
+      case 'adicionais':
+        return <Sparkles className="w-4 h-4 text-[#111215]" aria-hidden="true" />;
+      case 'tratamentos':
+        return <Wind className="w-4 h-4 text-[#111215]" aria-hidden="true" />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F4F5F7] pb-28 lg:pb-14">
+      {/* Dark Atmospheric Barbershop Header (matching the video's visual anchor) */}
+      <header className="relative bg-[#111215] text-white overflow-hidden">
+        <div className="absolute inset-0">
+          <img
+            src={SHOP_INFO.headerBgImage}
+            alt="Maicon Douglas atendendo na barbearia"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover object-center opacity-35 scale-105"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-[#111215]/75 via-[#111215]/70 to-[#111215]/95" />
+        </div>
+
+        <div className="relative max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8 sm:pb-10">
+          {/* Compact Top Utility Row */}
+          <div className="flex items-center justify-between gap-4 text-xs text-white/80 mb-6">
+            <a
+              href={SHOP_INFO.mapsDirectUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 hover:text-white transition-colors truncate"
+            >
+              <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">Jardim Peri, São Paulo</span>
+            </a>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <a
+                href={SHOP_INFO.instagramUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap"
+              >
+                <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">{SHOP_INFO.instagramHandle}</span>
+              </a>
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Painel do Barbeiro</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Center Brand Identity (exact visual silhouette of reference video) */}
+          <div className="flex flex-col items-center text-center max-w-xl mx-auto">
+            <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white p-1 shadow-xl ring-2 ring-white/20 overflow-hidden mb-3.5">
+              <img
+                src={SHOP_INFO.logoImage}
+                alt="Logo Barbearia Maicon Douglas"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain rounded-full"
+              />
+            </div>
+
+            <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white [text-wrap:balance]">
+              {SHOP_INFO.brandName}
+            </h1>
+
+            <p className="mt-1.5 text-sm sm:text-base text-white/85 leading-relaxed max-w-md">
+              {SHOP_INFO.welcomeText}
+            </p>
+
+            <div className="mt-3.5 inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-white/95 bg-white/12 backdrop-blur-xs px-3.5 py-1.5 rounded-lg border border-white/15">
+              <Clock className="w-3.5 h-3.5 shrink-0 text-white/80" aria-hidden="true" />
+              <span>{liveStatus.label}</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Container: Single-column mobile, 2-column responsive desktop */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-3 relative z-10">
+        {shopConfig.notice && shopConfig.notice.trim().length > 0 && (
+          <div className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-950 flex items-center gap-2.5">
+            <Clock className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+            <span>{shopConfig.notice}</span>
+          </div>
+        )}
+
+        {/* Interactive Filter Tabs */}
+        <div className="mb-5 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0">
+          <div
+            role="tablist"
+            aria-label="Categorias de serviços"
+            className="inline-flex items-center gap-1 p-1 bg-white rounded-xl border border-[#E5E7EB] shadow-2xs"
+          >
+            {(
+              [
+                { id: 'todos', label: 'Todos' },
+                { id: 'cortes', label: 'Cortes & Combos' },
+                { id: 'adicionais', label: 'Barba & Adicionais' },
+                { id: 'tratamentos', label: 'Alisamento & Botox' },
+                { id: 'planos', label: 'Planos Mensais' },
+              ] as { id: FilterTab; label: string }[]
+            ).map((tab) => {
+              const active = activeFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveFilter(tab.id)}
+                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#111215] text-white'
+                      : 'text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Column: Service Category Cards */}
+          <div className="lg:col-span-8 space-y-5">
+            {visibleCategories.map((category) => {
+              const items = SERVICES.filter((s) => s.categoryId === category.id);
+              return (
+                <section
+                  key={category.id}
+                  aria-labelledby={`cat-${category.id}`}
+                  className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs overflow-hidden"
+                >
+                  <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-[#F0F1F3]">
+                    <div className="flex items-center gap-2">
+                      {getCategoryIcon(category.id)}
+                      <h2
+                        id={`cat-${category.id}`}
+                        className="font-display text-sm sm:text-base font-bold text-[#111215] tracking-tight"
+                      >
+                        {category.title}
+                      </h2>
+                    </div>
+                    <p className="mt-0.5 text-xs text-[#71717A]">{category.subtitle}</p>
+                  </div>
+
+                  <div className="divide-y divide-[#F0F1F3]">
+                    {items.map((service) => {
+                      const isSelected = selectedServiceIds.includes(service.id);
+                      return (
+                        <article
+                          key={service.id}
+                          className="p-4 sm:p-5 flex items-center gap-3.5 sm:gap-4 hover:bg-[#FAFAFB] transition-colors"
+                        >
+                          {/* Square Photo Thumbnail with "Ver" button (matching reference video) */}
+                          <button
+                            type="button"
+                            onClick={() => setPreviewService(service)}
+                            aria-label={`Ver detalhes de ${service.name}`}
+                            className="relative w-[72px] h-[72px] sm:w-20 sm:h-20 rounded-xl overflow-hidden shrink-0 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111215]"
+                          >
+                            <ServiceImage
+                              src={service.imageUrl}
+                              alt={service.name}
+                              className="w-full h-full"
+                              imgClassName="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200"
+                            />
+                            <span className="absolute inset-x-0 bottom-0 py-0.5 bg-black/65 text-white text-[11px] font-medium inline-flex items-center justify-center gap-1">
+                              <Eye className="w-3 h-3" aria-hidden="true" />
+                              Ver
+                            </span>
+                          </button>
+
+                          {/* Service Info */}
+                          <div className="flex-1 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewService(service)}
+                              className="text-left group cursor-pointer"
+                            >
+                              <h3 className="font-display text-sm sm:text-base font-bold text-[#111215] group-hover:underline truncate">
+                                {service.name}
+                              </h3>
+                            </button>
+                            <p className="mt-0.5 text-xs sm:text-sm text-[#52525B] line-clamp-2 leading-snug">
+                              {service.description}
+                            </p>
+                            <div className="mt-2 flex items-center gap-2 text-xs sm:text-sm">
+                              <span className="font-mono tabular-nums font-semibold text-[#111215]">
+                                {formatCurrencyCompact(service.priceReais)}
+                              </span>
+                              <span className="text-[#D4D4D8]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[#71717A] font-mono tabular-nums">
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                                {formatDuration(service.durationMin)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Right Action Button: + Agendar / ✓ Adicionado */}
+                          <button
+                            type="button"
+                            onClick={() => onToggleService(service.id)}
+                            aria-pressed={isSelected}
+                            className={`shrink-0 min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-all active:scale-[0.97] cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#16A34A] text-white hover:bg-[#15803D]'
+                                : 'bg-[#111215] text-white hover:bg-[#27272A]'
+                            }`}
+                          >
+                            {isSelected ? (
+                              <>
+                                <Check className="w-4 h-4" aria-hidden="true" />
+                                <span>Adicionado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-4 h-4" aria-hidden="true" />
+                                <span>Agendar</span>
+                              </>
+                            )}
+                          </button>
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+
+            {/* Monthly Plans Section */}
+            {showPlans && (
+              <section
+                aria-labelledby="cat-planos"
+                className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs overflow-hidden"
+              >
+                <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-[#F0F1F3]">
+                  <div className="flex items-center gap-2">
+                    <Crown className="w-4 h-4 text-[#111215]" aria-hidden="true" />
+                    <h2
+                      id="cat-planos"
+                      className="font-display text-sm sm:text-base font-bold text-[#111215] tracking-tight"
+                    >
+                      Planos Mensais Ilimitados
+                    </h2>
+                  </div>
+                  <p className="mt-0.5 text-xs text-[#71717A]">
+                    Mantenha o degradê sempre alinhado o mês inteiro com economia
+                  </p>
+                </div>
+
+                <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {MONTHLY_PLANS.map((plan) => (
+                    <div
+                      key={plan.id}
+                      className={`rounded-xl p-4 sm:p-5 border flex flex-col justify-between ${
+                        plan.featured
+                          ? 'bg-[#111215] text-white border-[#111215]'
+                          : 'bg-[#FAFAFB] text-[#111215] border-[#E5E7EB]'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span
+                            className={
+                              plan.featured ? 'text-white/75 font-medium' : 'text-[#52525B] font-medium'
+                            }
+                          >
+                            {plan.subtitle}
+                          </span>
+                          {plan.featured && (
+                            <span className="text-xs font-semibold text-emerald-400">
+                              Mais escolhido
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1 font-display text-lg font-bold">
+                          {plan.name}
+                        </h3>
+                        <div className="mt-2 flex items-baseline gap-1">
+                          <span className="font-mono tabular-nums text-2xl font-bold">
+                            {formatCurrencyCompact(plan.priceReais)}
+                          </span>
+                          <span
+                            className={`text-xs ${
+                              plan.featured ? 'text-white/70' : 'text-[#71717A]'
+                            }`}
+                          >
+                            {plan.billingCycle}
+                          </span>
+                        </div>
+                        <p
+                          className={`mt-2 text-xs leading-relaxed ${
+                            plan.featured ? 'text-white/80' : 'text-[#52525B]'
+                          }`}
+                        >
+                          {plan.description}
+                        </p>
+
+                        <ul className="mt-3.5 space-y-1.5">
+                          {plan.features.map((feat) => (
+                            <li
+                              key={feat}
+                              className={`text-xs flex items-start gap-2 ${
+                                plan.featured ? 'text-white/90' : 'text-[#3F3F46]'
+                              }`}
+                            >
+                              <Check
+                                className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                  plan.featured ? 'text-emerald-400' : 'text-[#16A34A]'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>{feat}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      <a
+                        href={buildPlanWhatsAppUrl(plan.name, plan.priceReais)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`mt-5 min-h-[42px] w-full px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
+                          plan.featured
+                            ? 'bg-white text-[#111215] hover:bg-white/90'
+                            : 'bg-[#111215] text-white hover:bg-[#27272A]'
+                        }`}
+                      >
+                        <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                        Assinar pelo WhatsApp
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Mobile Shop Info Footer Card */}
+            <section className="lg:hidden bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-3 text-sm text-[#3F3F46]">
+              <h2 className="font-display font-bold text-[#111215]">
+                Localização e Horários
+              </h2>
+              <p className="flex items-start gap-2.5 text-xs sm:text-sm">
+                <MapPin className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{SHOP_INFO.address}</span>
+              </p>
+              <p className="flex items-center gap-2.5 text-xs sm:text-sm">
+                <Clock className="w-4 h-4 text-[#111215] shrink-0" aria-hidden="true" />
+                <span>{openDaysLabel}</span>
+              </p>
+              <div className="pt-1 flex gap-2.5">
+                <a
+                  href={SHOP_INFO.mapsDirectUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7]"
+                >
+                  <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                  Ver no mapa
+                </a>
+                <a
+                  href={`https://wa.me/${SHOP_INFO.whatsappNumber}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#15803D]"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  WhatsApp
+                </a>
+              </div>
+            </section>
+          </div>
+
+          {/* Right Column (Desktop Sticky Summary + Shop Details) */}
+          <aside className="hidden lg:block lg:col-span-4 sticky top-6 space-y-4">
+            <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs p-5">
+              <h2 className="font-display text-base font-bold text-[#111215]">
+                Seu Agendamento
+              </h2>
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Com {SHOP_INFO.barberName}
+              </p>
+
+              {selectedServices.length === 0 ? (
+                <div className="mt-4 py-6 px-3 rounded-xl bg-[#F4F5F7] text-center">
+                  <Scissors className="w-6 h-6 text-[#71717A] mx-auto mb-2" aria-hidden="true" />
+                  <p className="text-sm font-medium text-[#27272A]">
+                    Nenhum serviço selecionado
+                  </p>
+                  <p className="text-xs text-[#71717A] mt-1">
+                    Clique em “+ Agendar” ao lado ou avance para escolher os serviços.
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-4 space-y-2.5">
+                  <ul className="divide-y divide-[#F0F1F3] border-y border-[#F0F1F3]">
+                    {selectedServices.map((s) => (
+                      <li
+                        key={s.id}
+                        className="py-2.5 flex items-center justify-between gap-2 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-[#111215] truncate">{s.name}</p>
+                          <p className="text-xs text-[#71717A] font-mono tabular-nums">
+                            {formatDuration(s.durationMin)} · {formatCurrency(s.priceReais)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onToggleService(s.id)}
+                          aria-label={`Remover ${s.name}`}
+                          className="p-1.5 text-[#71717A] hover:text-red-600 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <div className="flex items-center justify-between pt-1 text-sm">
+                    <span className="text-[#52525B]">
+                      Total ({formatDuration(totalDuration)})
+                    </span>
+                    <span className="font-mono tabular-nums text-lg font-bold text-[#111215]">
+                      {formatCurrency(totalPrice)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onStartBooking()}
+                className="mt-5 w-full min-h-[48px] px-4 py-3 rounded-xl bg-[#111215] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 hover:bg-[#27272A] active:scale-[0.98] transition-all cursor-pointer"
+              >
+                <Calendar className="w-4 h-4" aria-hidden="true" />
+                {selectedServices.length > 0
+                  ? 'Continuar Agendamento'
+                  : 'Agendar Horário'}
+              </button>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs p-5 space-y-3">
+              <h3 className="font-display text-sm font-bold text-[#111215]">
+                Informações da Barbearia
+              </h3>
+              <div className="space-y-2.5 text-xs text-[#52525B]">
+                <p className="flex items-start gap-2">
+                  <MapPin className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{SHOP_INFO.address}</span>
+                </p>
+                <p className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-[#111215] shrink-0" aria-hidden="true" />
+                  <span>{openDaysLabel}</span>
+                </p>
+              </div>
+              <div className="pt-2 flex gap-2">
+                <a
+                  href={SHOP_INFO.mapsDirectUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-h-[38px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] transition-colors"
+                >
+                  <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                  Mapa
+                </a>
+                <a
+                  href={`https://wa.me/${SHOP_INFO.whatsappNumber}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#15803D] transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                  WhatsApp
+                </a>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </main>
+
+      {/* Mobile Floating Sticky Bottom CTA (<= 15% viewport height, matching the video) */}
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 p-3.5 bg-gradient-to-t from-[#F4F5F7] via-[#F4F5F7]/95 to-transparent pointer-events-none">
+        <div className="max-w-lg mx-auto pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => onStartBooking()}
+            className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#111215] text-white text-sm font-bold tracking-wide shadow-xl shadow-black/20 flex items-center justify-center gap-2.5 active:scale-[0.98] transition-transform cursor-pointer"
+          >
+            <Calendar className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {selectedServices.length > 0 ? (
+              <span className="truncate">
+                CONTINUAR AGENDAMENTO · {formatCurrencyCompact(totalPrice)}
+              </span>
+            ) : (
+              <span>AGENDAR HORÁRIO</span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      <ServiceDetailModal
+        service={previewService}
+        isSelected={previewService ? selectedServiceIds.includes(previewService.id) : false}
+        onClose={() => setPreviewService(null)}
+        onToggleSelect={onToggleService}
+        onBookNow={(id) => onStartBooking(id)}
+      />
+    </div>
+  );
+}

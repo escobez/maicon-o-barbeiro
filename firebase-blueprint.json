@@ -1,0 +1,249 @@
+{
+  "entities": {
+    "Slot": {
+      "title": "Slot",
+      "description": "Public, zero-PII availability lock for a 30-minute time interval on a specific date.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO calendar date (YYYY-MM-DD)."
+        },
+        "time": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$",
+          "description": "Slot start time (HH:mm)."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["booking", "blocked"],
+          "description": "Whether the slot is reserved by a booking or manually blocked by the barber."
+        },
+        "bookingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reference ID of the paired booking document when kind is booking."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Optional short label explaining why the barber blocked the slot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the lock was created."
+        }
+      },
+      "required": ["date", "time", "kind", "createdAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Private customer appointment record (contains PII; readable and modifiable only by authenticated barber admins).",
+      "type": "object",
+      "properties": {
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Customer full name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 20,
+          "pattern": "^[0-9()\\s+\\-]+$",
+          "description": "Formatted Brazilian WhatsApp phone number."
+        },
+        "customerBirthDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Optional customer birth date."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional booking notes or cut preferences."
+        },
+        "serviceIds": {
+          "type": "array",
+          "description": "Selected service IDs (1 to 10 items)."
+        },
+        "serviceNames": {
+          "type": "array",
+          "description": "Human-readable service names snapshot (1 to 10 items)."
+        },
+        "totalPriceReais": {
+          "type": "number",
+          "description": "Total appointment value in Brazilian Reais."
+        },
+        "totalDurationMin": {
+          "type": "number",
+          "description": "Combined service duration in minutes."
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "Appointment calendar date (YYYY-MM-DD)."
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$",
+          "description": "Appointment start time (HH:mm)."
+        },
+        "primarySlotId": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}$",
+          "description": "Document ID of the initial locked slot."
+        },
+        "slotIds": {
+          "type": "array",
+          "description": "All locked 30-minute slot IDs occupied by this booking (1 to 12 items)."
+        },
+        "barberName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Assigned barber name."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["confirmed", "completed", "cancelled", "no_show"],
+          "description": "Lifecycle state of the booking."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "customerName",
+        "customerPhone",
+        "serviceIds",
+        "serviceNames",
+        "totalPriceReais",
+        "totalDurationMin",
+        "date",
+        "startTime",
+        "primarySlotId",
+        "slotIds",
+        "barberName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ShopConfig": {
+      "title": "ShopConfig",
+      "description": "Public barbershop operating schedule configuration editable only by admins.",
+      "type": "object",
+      "properties": {
+        "openDays": {
+          "type": "array",
+          "description": "Days of the week open (0=Sun..6=Sat), default [2,3,4,5,6]."
+        },
+        "openHour": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$",
+          "description": "Opening time (HH:mm)."
+        },
+        "closeHour": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "pattern": "^[0-9]{2}:[0-9]{2}$",
+          "description": "Closing time (HH:mm)."
+        },
+        "slotIntervalMin": {
+          "type": "number",
+          "enum": [15, 30, 45, 60],
+          "description": "Interval between selectable start times in minutes."
+        },
+        "notice": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional notice banner message."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": ["openDays", "openHour", "closeHour", "slotIntervalMin", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized barber admin account.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "description": "Verified Google email address."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when granted admin access."
+        }
+      },
+      "required": ["email", "name", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/slots/{slotId}": {
+      "schema": { "$ref": "#/entities/Slot" },
+      "description": "Zero-PII availability mirror used by the public booking calendar and barber blockouts."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Private customer appointments accessible only to authenticated barber admins."
+    },
+    "/shopConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ShopConfig" },
+      "description": "Singleton barbershop schedule settings at /shopConfig/main."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Registry of authenticated barber admin UIDs."
+    }
+  }
+}

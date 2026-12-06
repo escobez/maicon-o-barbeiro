@@ -73,8 +73,8 @@
         "whatsappDisplay": { "type": "string", "minLength": 10, "maxLength": 24 },
         "instagramHandle": { "type": "string", "minLength": 0, "maxLength": 60 },
         "instagramUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
-        "logoImage": { "type": "string", "minLength": 1, "maxLength": 500 },
-        "headerBgImage": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "logoImage": { "type": "string", "minLength": 1, "maxLength": 350000 },
+        "headerBgImage": { "type": "string", "minLength": 1, "maxLength": 350000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -93,7 +93,7 @@
         "includedNote": { "type": "string", "minLength": 0, "maxLength": 160 },
         "priceReais": { "type": "number" },
         "durationMin": { "type": "number" },
-        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 350000 },
         "galleryImages": { "type": "array" },
         "featured": { "type": "boolean" },
         "active": { "type": "boolean" },
@@ -149,6 +149,17 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "name", "role", "createdAt"]
+    },
+    "GalleryPhoto": {
+      "title": "GalleryPhoto",
+      "description": "Cloud-saved barbershop photo uploaded by an authorized barber.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 350000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["label", "imageUrl", "createdAt"]
     }
   },
   "firestore": {
@@ -183,6 +194,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "UID-keyed admin registry."
+    },
+    "/galleryPhotos/{photoId}": {
+      "schema": { "$ref": "#/entities/GalleryPhoto" },
+      "description": "Cloud gallery of photos uploaded by authorized barbers."
     }
   }
 }

@@ -203,6 +203,14 @@ export async function fetchShopProfile(): Promise<ShopProfileData> {
   }
 }
 
+function trimMediaField(url: string): string {
+  const trimmed = url.trim();
+  if (trimmed.startsWith('data:image/')) {
+    return trimmed.slice(0, 350_000);
+  }
+  return trimmed.slice(0, 500);
+}
+
 export async function saveShopProfile(profile: ShopProfileData): Promise<void> {
   const path = 'shopProfile/main';
   try {
@@ -219,8 +227,8 @@ export async function saveShopProfile(profile: ShopProfileData): Promise<void> {
       whatsappDisplay: profile.whatsappDisplay.trim().slice(0, 24),
       instagramHandle: profile.instagramHandle.trim().slice(0, 60),
       instagramUrl: profile.instagramUrl.trim().slice(0, 500),
-      logoImage: profile.logoImage.trim().slice(0, 500),
-      headerBgImage: profile.headerBgImage.trim().slice(0, 500),
+      logoImage: trimMediaField(profile.logoImage),
+      headerBgImage: trimMediaField(profile.headerBgImage),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -280,15 +288,20 @@ export async function fetchServicesCatalog(): Promise<{
 export async function saveServiceItem(service: BarbershopService): Promise<void> {
   const path = `services/${service.id}`;
   try {
-    const gallery =
-      service.galleryImages.length > 0 ? service.galleryImages.slice(0, 6) : [service.imageUrl];
+    const cleanPrimary = trimMediaField(service.imageUrl);
+    const nonDataExtras = service.galleryImages
+      .map(trimMediaField)
+      .filter((u) => u && u !== cleanPrimary && !u.startsWith('data:image/'))
+      .slice(0, 3);
+    const gallery = [cleanPrimary, ...nonDataExtras];
+
     const payload: Record<string, unknown> = {
       categoryId: service.categoryId,
       name: service.name.trim().slice(0, 80),
       description: service.description.trim().slice(0, 260),
       priceReais: Math.max(0, Math.min(5000, Number(service.priceReais))),
       durationMin: Math.max(5, Math.min(360, Math.round(Number(service.durationMin)))),
-      imageUrl: service.imageUrl.trim().slice(0, 500),
+      imageUrl: cleanPrimary,
       galleryImages: gallery,
       featured: Boolean(service.featured),
       active: service.active !== false,
@@ -744,68 +757,139 @@ export async function unblockAllBlockedForDate(slots: SlotRecord[]): Promise<voi
   }
 }
 
-// --- Authenticated Backend API Helpers ---
-async function getAdminBearerHeader(): Promise<Record<string, string>> {
-  const user = auth.currentUser;
-  if (!user) throw new Error('Usuário não autenticado.');
-  const token = await user.getIdToken();
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
-  };
+// --- Cloud Gallery Photos (Stored directly in Firestore — works on Cloudflare Workers & everywhere) ---
+export interface GalleryPhotoRecord {
+  id: string;
+  label: string;
+  imageUrl: string;
 }
 
-/**
- * Compresses a browser File into a crisp JPEG/WebP (max 900px) and uploads it
- * via the authenticated admin endpoint, returning the persisted `/uploads/...` URL.
- */
-export async function uploadAdminPhoto(file: File): Promise<string> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
+export async function fetchGalleryPhotos(): Promise<GalleryPhotoRecord[]> {
+  const path = 'galleryPhotos';
+  try {
+    const q = query(collection(db, path), limit(40));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const ts =
+          data.createdAt && typeof (data.createdAt as Timestamp).toMillis === 'function'
+            ? (data.createdAt as Timestamp).toMillis()
+            : 0;
+        return {
+          id: d.id,
+          label: String(data.label ?? 'Foto enviada'),
+          imageUrl: String(data.imageUrl ?? ''),
+          _ts: ts,
+        };
+      })
+      .filter((item) => item.imageUrl.length > 0)
+      .sort((a, b) => b._ts - a._ts)
+      .map(({ id, label, imageUrl }) => ({ id, label, imageUrl }));
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteGalleryPhoto(photoId: string): Promise<void> {
+  const path = `galleryPhotos/${photoId}`;
+  try {
+    await deleteDoc(doc(db, 'galleryPhotos', photoId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+function compressFileToDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
     img.onload = () => {
       URL.revokeObjectURL(objectUrl);
-      const maxDim = 960;
-      let width = img.naturalWidth;
-      let height = img.naturalHeight;
-      if (width > maxDim || height > maxDim) {
-        const ratio = Math.min(maxDim / width, maxDim / height);
-        width = Math.round(width * ratio);
-        height = Math.round(height * ratio);
-      }
+
+      const attempts: { maxDim: number; quality: number }[] = [
+        { maxDim: 800, quality: 0.78 },
+        { maxDim: 640, quality: 0.72 },
+        { maxDim: 500, quality: 0.65 },
+        { maxDim: 400, quality: 0.6 },
+      ];
+
       const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
-        reject(new Error('Falha ao processar imagem.'));
+        reject(new Error('Não foi possível processar a imagem neste navegador.'));
         return;
       }
-      ctx.drawImage(img, 0, 0, width, height);
-      const compressed = canvas.toDataURL('image/webp', 0.82);
-      resolve(
-        compressed.startsWith('data:image/webp')
-          ? compressed
-          : canvas.toDataURL('image/jpeg', 0.84)
-      );
+
+      let best = '';
+      for (const { maxDim, quality } of attempts) {
+        let width = img.naturalWidth;
+        let height = img.naturalHeight;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        canvas.width = width;
+        canvas.height = height;
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const webp = canvas.toDataURL('image/webp', quality);
+        const candidate = webp.startsWith('data:image/webp;base64,')
+          ? webp
+          : canvas.toDataURL('image/jpeg', quality);
+        best = candidate;
+        if (candidate.length <= 240_000) {
+          resolve(candidate);
+          return;
+        }
+      }
+
+      if (best.length <= 340_000) {
+        resolve(best);
+      } else {
+        reject(new Error('A imagem ficou muito grande. Tente outra foto ou recorte menor.'));
+      }
     };
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
-      reject(new Error('Não foi possível ler a imagem selecionada.'));
+      reject(new Error('Formato de imagem não suportado. Use JPG, PNG ou WebP.'));
     };
     img.src = objectUrl;
   });
+}
 
-  const headers = await getAdminBearerHeader();
-  const resp = await fetch('/api/admin/upload-image', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ dataUrl }),
-  });
-
-  const json = (await resp.json()) as { url?: string; error?: string };
-  if (!resp.ok || !json.url) {
-    throw new Error(json.error || 'Falha ao enviar foto.');
+/**
+ * Compresses a browser File into a crisp lightweight WebP/JPEG and saves it
+ * directly into Firestore `/galleryPhotos` so it persists across devices and works
+ * on both Cloudflare Workers and AI Studio without requiring a Node server.
+ */
+export async function uploadAdminPhoto(
+  file: File,
+  customLabel?: string
+): Promise<GalleryPhotoRecord> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Faça login com sua conta Google autorizada para enviar fotos.');
   }
-  return json.url;
+
+  const dataUrl = await compressFileToDataUrl(file);
+  const photoId = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const rawName = (customLabel || file.name.replace(/\.[^.]+$/, '') || 'Foto enviada')
+    .trim()
+    .slice(0, 80);
+  const label = rawName || 'Foto enviada';
+
+  const path = `galleryPhotos/${photoId}`;
+  try {
+    await setDoc(doc(db, 'galleryPhotos', photoId), {
+      label,
+      imageUrl: dataUrl,
+      createdAt: serverTimestamp(),
+    });
+    return { id: photoId, label, imageUrl: dataUrl };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
 }

@@ -1,7 +1,12 @@
-import { useRef, useState } from 'react';
-import { Image as ImageIcon, Link2, Loader2, Upload } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Image as ImageIcon, Link2, Loader2, Trash2, Upload } from 'lucide-react';
 import { BUILT_IN_GALLERY_PHOTOS, isSafeMediaUrl } from '../data/catalog';
-import { uploadAdminPhoto } from '../services/firestoreService';
+import {
+  deleteGalleryPhoto,
+  fetchGalleryPhotos,
+  uploadAdminPhoto,
+  type GalleryPhotoRecord,
+} from '../services/firestoreService';
 import { ServiceImage } from './ServiceImage';
 
 interface PhotoPickerFieldProps {
@@ -23,19 +28,44 @@ export function PhotoPickerField({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [urlDraft, setUrlDraft] = useState('');
   const [error, setError] = useState('');
+  const [cloudPhotos, setCloudPhotos] = useState<GalleryPhotoRecord[]>([]);
+  const [loadingGallery, setLoadingGallery] = useState(false);
+
+  useEffect(() => {
+    if (!showGallery) return;
+    setLoadingGallery(true);
+    void fetchGalleryPhotos()
+      .then(setCloudPhotos)
+      .finally(() => setLoadingGallery(false));
+  }, [showGallery]);
 
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
     setError('');
     setUploading(true);
     try {
-      const uploadedUrl = await uploadAdminPhoto(file);
-      onChange(uploadedUrl);
+      const saved = await uploadAdminPhoto(file);
+      onChange(saved.imageUrl);
+      setCloudPhotos((prev) => [saved, ...prev]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao enviar foto.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível enviar esta foto. Tente outra imagem.'
+      );
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleDeleteCloudPhoto = async (photoId: string) => {
+    setError('');
+    try {
+      await deleteGalleryPhoto(photoId);
+      setCloudPhotos((prev) => prev.filter((p) => p.id !== photoId));
+    } catch {
+      setError('Não foi possível excluir esta foto da galeria.');
     }
   };
 
@@ -51,6 +81,10 @@ export function PhotoPickerField({
     setShowUrlInput(false);
   };
 
+  const displayCaption = value.startsWith('data:image/')
+    ? 'Foto salva na nuvem (pronta para exibir no site)'
+    : value;
+
   return (
     <div className="space-y-2.5">
       <div className="flex items-center justify-between">
@@ -65,12 +99,12 @@ export function PhotoPickerField({
           className="w-20 h-20 rounded-xl shrink-0 border border-[#E5E7EB]"
         />
 
-        <div className="flex-1 space-y-2">
+        <div className="flex-1 min-w-0 space-y-2">
           <div className="flex flex-wrap gap-2">
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/*"
               className="hidden"
               onChange={(e) => void handleFileSelected(e.target.files?.[0])}
             />
@@ -118,7 +152,7 @@ export function PhotoPickerField({
             </button>
           </div>
 
-          <p className="text-[11px] text-[#71717A] truncate font-mono">{value}</p>
+          <p className="text-[11px] text-[#71717A] truncate">{displayCaption}</p>
         </div>
       </div>
 
@@ -144,33 +178,97 @@ export function PhotoPickerField({
       )}
 
       {showGallery && (
-        <div className="grid grid-cols-4 sm:grid-cols-8 gap-2 p-2.5 rounded-xl border border-[#E5E7EB] bg-white">
-          {BUILT_IN_GALLERY_PHOTOS.map((photo) => {
-            const active = value === photo.url;
-            return (
-              <button
-                key={photo.url}
-                type="button"
-                title={photo.label}
-                onClick={() => {
-                  onChange(photo.url);
-                  setShowGallery(false);
-                }}
-                className={`aspect-square rounded-lg overflow-hidden border-2 transition-transform cursor-pointer ${
-                  active
-                    ? 'border-[#111215] scale-105'
-                    : 'border-transparent hover:border-[#A1A1AA]'
-                }`}
-              >
-                <img
-                  src={photo.url}
-                  alt={photo.label}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-top"
-                />
-              </button>
-            );
-          })}
+        <div className="p-3 rounded-xl border border-[#E5E7EB] bg-white space-y-3">
+          {/* Uploaded Cloud Photos */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#111215]">
+                Suas fotos enviadas
+              </span>
+              {loadingGallery && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#71717A]" />
+              )}
+            </div>
+
+            {cloudPhotos.length === 0 && !loadingGallery ? (
+              <p className="text-[11px] text-[#71717A]">
+                Nenhuma foto enviada ainda. Toque em &ldquo;Enviar foto&rdquo; para adicionar fotos do seu celular aqui na galeria.
+              </p>
+            ) : (
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+                {cloudPhotos.map((photo) => {
+                  const active = value === photo.imageUrl;
+                  return (
+                    <div key={photo.id} className="relative group">
+                      <button
+                        type="button"
+                        title={photo.label}
+                        onClick={() => {
+                          onChange(photo.imageUrl);
+                          setShowGallery(false);
+                        }}
+                        className={`w-full aspect-square rounded-lg overflow-hidden border-2 transition-transform cursor-pointer ${
+                          active
+                            ? 'border-[#111215] scale-105'
+                            : 'border-transparent hover:border-[#A1A1AA]'
+                        }`}
+                      >
+                        <img
+                          src={photo.imageUrl}
+                          alt={photo.label}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover object-top"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remover ${photo.label}`}
+                        onClick={() => void handleDeleteCloudPhoto(photo.id)}
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center shadow-xs hover:bg-red-700 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Built-in Barbershop Photos */}
+          <div className="space-y-1.5 pt-2 border-t border-[#F0F1F3]">
+            <span className="text-xs font-semibold text-[#52525B]">
+              Fotos padrão da barbearia
+            </span>
+            <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+              {BUILT_IN_GALLERY_PHOTOS.map((photo) => {
+                const active = value === photo.url;
+                return (
+                  <button
+                    key={photo.url}
+                    type="button"
+                    title={photo.label}
+                    onClick={() => {
+                      onChange(photo.url);
+                      setShowGallery(false);
+                    }}
+                    className={`aspect-square rounded-lg overflow-hidden border-2 transition-transform cursor-pointer ${
+                      active
+                        ? 'border-[#111215] scale-105'
+                        : 'border-transparent hover:border-[#A1A1AA]'
+                    }`}
+                  >
+                    <img
+                      src={photo.url}
+                      alt={photo.label}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-top"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -27,6 +27,22 @@ service cloud.firestore {
       );
     }
 
+    function isSafeMediaUrl(url) {
+      return url is string && (
+        isSafeUrl(url) ||
+        (
+          url.size() > 30 &&
+          url.size() <= 350000 &&
+          (
+            url[0:23] == 'data:image/webp;base64,' ||
+            url[0:23] == 'data:image/jpeg;base64,' ||
+            url[0:22] == 'data:image/png;base64,' ||
+            url[0:22] == 'data:image/jpg;base64,'
+          )
+        )
+      );
+    }
+
     function slotIdMatchesDateTime(slotId, dateStr, timeStr) {
       return slotId[0:10] == dateStr &&
         slotId[11:13] == timeStr[0:2] &&
@@ -139,8 +155,8 @@ service cloud.firestore {
         data.whatsappDisplay is string && data.whatsappDisplay.size() >= 10 && data.whatsappDisplay.size() <= 24 &&
         (!('instagramHandle' in data) || (data.instagramHandle is string && data.instagramHandle.size() <= 60)) &&
         (!('instagramUrl' in data) || data.instagramUrl == '' || isSafeUrl(data.instagramUrl)) &&
-        isSafeUrl(data.logoImage) &&
-        isSafeUrl(data.headerBgImage) &&
+        isSafeMediaUrl(data.logoImage) &&
+        isSafeMediaUrl(data.headerBgImage) &&
         data.updatedAt is timestamp;
     }
 
@@ -159,9 +175,9 @@ service cloud.firestore {
         (!('includedNote' in data) || (data.includedNote is string && data.includedNote.size() <= 160)) &&
         data.priceReais is number && data.priceReais >= 0 && data.priceReais <= 5000 &&
         data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 360 &&
-        isSafeUrl(data.imageUrl) &&
+        isSafeMediaUrl(data.imageUrl) &&
         data.galleryImages is list && data.galleryImages.size() >= 1 && data.galleryImages.size() <= 6 &&
-        isSafeUrl(data.galleryImages[0]) &&
+        isSafeMediaUrl(data.galleryImages[0]) &&
         (!('featured' in data) || data.featured is bool) &&
         data.active is bool &&
         data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
@@ -205,6 +221,14 @@ service cloud.firestore {
         data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.role is string && data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGalleryPhoto(data) {
+      return data.keys().hasAll(['label', 'imageUrl', 'createdAt']) &&
+        data.keys().hasOnly(['label', 'imageUrl', 'createdAt']) &&
+        data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+        isSafeMediaUrl(data.imageUrl) &&
         data.createdAt is timestamp;
     }
 
@@ -355,6 +379,18 @@ service cloud.firestore {
         incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // 9. Cloud gallery photos uploaded by authorized barbers
+    match /galleryPhotos/{photoId} {
+      allow get: if isAdmin() && isValidId(photoId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(photoId) &&
+        isValidGalleryPhoto(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(photoId);
     }
   }
 }

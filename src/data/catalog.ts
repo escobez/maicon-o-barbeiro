@@ -312,9 +312,18 @@ export const DEFAULT_MONTHLY_PLANS: MonthlyPlan[] = [
 
 export function isSafeMediaUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (!trimmed || trimmed.length > 500) return false;
-  if (/^https:\/\//i.test(trimmed)) return true;
-  if (/^\/(assets|uploads)\/[a-zA-Z0-9_./\-]+$/.test(trimmed)) return true;
+  if (!trimmed) return false;
+  if (trimmed.length <= 500) {
+    if (/^https:\/\//i.test(trimmed)) return true;
+    if (/^\/(assets|uploads)\/[a-zA-Z0-9_./\-]+$/.test(trimmed)) return true;
+  }
+  if (
+    trimmed.length > 30 &&
+    trimmed.length <= 350_000 &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+  ) {
+    return true;
+  }
   return false;
 }
 

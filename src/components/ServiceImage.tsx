@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Scissors } from 'lucide-react';
 
 interface ServiceImageProps {
@@ -15,6 +15,10 @@ export function ServiceImage({
   imgClassName = 'w-full h-full object-cover object-top',
 }: ServiceImageProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (failed || !src) {
     return (

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -191,6 +193,17 @@ export function AdminPanel({
   }, [shopConfig]);
 
   useEffect(() => {
+    // Capture any error returned from a mobile signInWithRedirect flow
+    void getRedirectResult(auth).catch((error: { code?: string }) => {
+      if (error?.code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Este domínio (${window.location.hostname}) não está autorizado no Firebase. Adicione-o em Firebase Console > Authentication > Settings > Authorized domains.`
+        );
+      } else if (error?.code && error.code !== 'auth/popup-closed-by-user') {
+        setAuthError(`Erro ao concluir login Google (${error.code}).`);
+      }
+    });
+
     const unsub = onAuthStateChanged(auth, async (current) => {
       setUser(current);
       if (!current || !current.emailVerified) {
@@ -299,12 +312,46 @@ export function AdminPanel({
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
+      const code = (error as { code?: string })?.code ?? '';
       const msg = error instanceof Error ? error.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(
-          'Não foi possível entrar com o Google. Verifique se o popup foi permitido.'
-        );
+
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
       }
+
+      if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+        setAuthError(
+          `Este domínio (${window.location.hostname}) ainda não está autorizado no Firebase. Adicione-o em Firebase Console > Authentication > Settings > Authorized domains.`
+        );
+        return;
+      }
+
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectError) {
+          const rCode = (redirectError as { code?: string })?.code ?? '';
+          setAuthError(
+            rCode === 'auth/unauthorized-domain'
+              ? `Este domínio (${window.location.hostname}) ainda não está autorizado no Firebase. Adicione-o em Firebase Console > Authentication > Settings > Authorized domains.`
+              : `O navegador bloqueou o login Google (${rCode || 'popup-blocked'}). Tente abrir no Chrome ou Safari fora do WhatsApp/Instagram.`
+          );
+          return;
+        }
+      }
+
+      if (code === 'auth/network-request-failed') {
+        setAuthError('Falha de conexão com a internet. Verifique o sinal e tente novamente.');
+        return;
+      }
+
+      setAuthError(
+        `Não foi possível entrar com o Google${code ? ` (${code})` : ''}. Verifique se o domínio está autorizado no Firebase e se o popup está liberado.`
+      );
     } finally {
       setAuthLoading(false);
     }

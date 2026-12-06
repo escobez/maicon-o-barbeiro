@@ -1,28 +1,30 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import confetti from 'canvas-confetti';
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowRight,
   Calendar,
   CalendarPlus,
   Check,
-  ChevronLeft,
-  ChevronRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Loader2,
   MapPin,
   MessageCircle,
+  Plus,
   Scissors,
-  User,
+  Trash2,
 } from 'lucide-react';
 import {
   formatCurrency,
   formatDuration,
   SERVICE_CATEGORIES,
-  SERVICES,
-  SHOP_INFO,
+  type BarbershopService,
+  type ShopProfileData,
 } from '../data/catalog';
 import {
   createAtomicBooking,
@@ -32,6 +34,7 @@ import {
   type SlotRecord,
 } from '../services/firestoreService';
 import {
+  buildBookingWhatsAppMessage,
   buildBookingWhatsAppUrl,
   downloadBookingIcs,
   formatBrazilPhoneInput,
@@ -42,7 +45,6 @@ import {
   getRequiredSlotTimes,
   isDateOpen,
   makeSlotId,
-  MONTH_NAMES,
   normalizePhoneDigits,
   parseIsoDate,
   timeToMinutes,
@@ -53,66 +55,51 @@ import {
 import { ServiceImage } from './ServiceImage';
 
 interface BookingWizardProps {
+  shopProfile: ShopProfileData;
   shopConfig: ShopConfigData;
+  services: BarbershopService[];
   selectedServiceIds: string[];
   initialStep?: 1 | 2;
   onToggleService: (serviceId: string) => void;
   onExit: (resetSelection?: boolean) => void;
 }
 
-type WizardStep = 1 | 2 | 3 | 4 | 5;
+function getUpcomingOpenDates(config: ShopConfigData, count = 10): string[] {
+  const results: string[] = [];
+  const today = new Date();
+  const todayIso = toIsoDate(today);
+  const nowMin = today.getHours() * 60 + today.getMinutes();
+  const closeMin = timeToMinutes(config.closeHour);
+  const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0);
+
+  for (let i = 0; i < 45 && results.length < count; i++) {
+    const iso = toIsoDate(cursor);
+    if (isDateOpen(iso, config)) {
+      if (iso !== todayIso || nowMin < closeMin - 30) {
+        results.push(iso);
+      }
+    }
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return results;
+}
 
 export function BookingWizard({
+  shopProfile,
   shopConfig,
+  services,
   selectedServiceIds,
-  initialStep = 1,
   onToggleService,
   onExit,
 }: BookingWizardProps) {
-  const [step, setStep] = useState<WizardStep>(
-    selectedServiceIds.length > 0 ? initialStep : 1
+  const activeServices = useMemo(
+    () => services.filter((s) => s.active !== false),
+    [services]
   );
-
-  // Step 2: Date & Time
-  const todayIso = useMemo(() => toIsoDate(new Date()), []);
-  const tomorrowIso = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1);
-    return toIsoDate(d);
-  }, []);
-
-  const defaultDateIso = useMemo(
-    () => getNextOpenDateIso(new Date(), shopConfig),
-    [shopConfig]
-  );
-
-  const [selectedDate, setSelectedDate] = useState<string>(defaultDateIso);
-  const [showCalendar, setShowCalendar] = useState<boolean>(false);
-  const [calendarMonth, setCalendarMonth] = useState<Date>(() => {
-    const d = parseIsoDate(defaultDateIso);
-    return new Date(d.getFullYear(), d.getMonth(), 1);
-  });
-  const [selectedTime, setSelectedTime] = useState<string>('');
-  const [occupiedSlots, setOccupiedSlots] = useState<SlotRecord[]>([]);
-  const [loadingSlots, setLoadingSlots] = useState<boolean>(false);
-  const [slotError, setSlotError] = useState<string>('');
-
-  // Step 3 & 4: Customer Info
-  const [phone, setPhone] = useState<string>('');
-  const [lookingUpPhone, setLookingUpPhone] = useState<boolean>(false);
-  const [isReturningClient, setIsReturningClient] = useState<boolean>(false);
-  const [customerName, setCustomerName] = useState<string>('');
-  const [birthDate, setBirthDate] = useState<string>('');
-  const [notes, setNotes] = useState<string>('');
-  const [formError, setFormError] = useState<string>('');
-  const [submitting, setSubmitting] = useState<boolean>(false);
-
-  // Step 5: Confirmed Booking
-  const [confirmedBooking, setConfirmedBooking] = useState<BookingRecord | null>(null);
 
   const selectedServices = useMemo(
-    () => SERVICES.filter((s) => selectedServiceIds.includes(s.id)),
-    [selectedServiceIds]
+    () => activeServices.filter((s) => selectedServiceIds.includes(s.id)),
+    [activeServices, selectedServiceIds]
   );
 
   const totalPrice = useMemo(
@@ -125,11 +112,45 @@ export function BookingWizard({
     [selectedServices]
   );
 
-  // Subscribe to real-time occupied slots for the selected date when on Step 2 or Step 4
+  const [showServicePicker, setShowServicePicker] = useState<boolean>(
+    selectedServiceIds.length === 0
+  );
+
+  // Date & Time state
+  const upcomingOpenDates = useMemo(
+    () => getUpcomingOpenDates(shopConfig, 10),
+    [shopConfig]
+  );
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    getNextOpenDateIso(new Date(), shopConfig)
+  );
+  const [selectedTime, setSelectedTime] = useState<string>('');
+  const [occupiedSlots, setOccupiedSlots] = useState<SlotRecord[]>([]);
+  const [loadingSlots, setLoadingSlots] = useState<boolean>(true);
+  const [slotNotice, setSlotNotice] = useState<string>('');
+
+  // Client form state
+  const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [customerName, setCustomerName] = useState<string>('');
+  const [notes, setNotes] = useState<string>('');
+  const [recognizedClient, setRecognizedClient] = useState<boolean>(false);
+
+  // Submission state
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string>('');
+  const [confirmedBooking, setConfirmedBooking] = useState<BookingRecord | null>(null);
+
+  // Keep picker open automatically if user removes all services
   useEffect(() => {
-    if (step !== 2 && step !== 4) return;
+    if (selectedServices.length === 0) {
+      setShowServicePicker(true);
+    }
+  }, [selectedServices.length]);
+
+  // Real-time subscription to occupied slots for the chosen date
+  useEffect(() => {
     setLoadingSlots(true);
-    setSlotError('');
+    setSlotNotice('');
     const unsub = subscribeSlotsForDate(
       selectedDate,
       (slots) => {
@@ -137,149 +158,148 @@ export function BookingWizard({
         setLoadingSlots(false);
       },
       () => {
-        setSlotError('Não foi possível carregar os horários. Verifique sua conexão.');
         setLoadingSlots(false);
       }
     );
     return () => unsub();
-  }, [selectedDate, step]);
+  }, [selectedDate]);
 
-  // Trigger celebratory confetti on Step 5
-  useEffect(() => {
-    if (step !== 5) return;
-    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
-
-    const timer = window.setTimeout(() => {
-      confetti({
-        particleCount: 70,
-        spread: 65,
-        origin: { y: 0.55 },
-        colors: ['#16A34A', '#111215', '#2563EB', '#DC2626', '#F59E0B'],
-      });
-    }, 150);
-
-    return () => window.clearTimeout(timer);
-  }, [step]);
-
-  const occupiedSlotIdSet = useMemo(
+  const occupiedSlotIds = useMemo(
     () => new Set(occupiedSlots.map((s) => s.id)),
     [occupiedSlots]
   );
 
-  const availableTimes = useMemo(() => {
-    if (!isDateOpen(selectedDate, shopConfig)) return [];
-    const allSlots = getAllDayTimeSlots(shopConfig);
+  const dayIsOpen = useMemo(
+    () => isDateOpen(selectedDate, shopConfig),
+    [selectedDate, shopConfig]
+  );
+
+  const availableTimeSlots = useMemo(() => {
+    if (!dayIsOpen) return [];
+    const allTimes = getAllDayTimeSlots(shopConfig);
     const closeMin = timeToMinutes(shopConfig.closeHour);
+    const durationNeeded = Math.max(shopConfig.slotIntervalMin, totalDuration || 30);
+
     const now = new Date();
     const isToday = selectedDate === toIsoDate(now);
-    const nowPlusBufferMin = now.getHours() * 60 + now.getMinutes() + 15;
-    const duration = Math.max(15, totalDuration || 30);
+    const currentMin = now.getHours() * 60 + now.getMinutes();
 
-    return allSlots.filter((timeStr) => {
-      const startMin = timeToMinutes(timeStr);
-      if (isToday && startMin < nowPlusBufferMin) return false;
+    return allTimes.filter((startTime) => {
+      const startMin = timeToMinutes(startTime);
+      if (isToday && startMin <= currentMin + 15) return false;
+      if (startMin + durationNeeded > closeMin) return false;
 
-      const requiredTimes = getRequiredSlotTimes(timeStr, duration, shopConfig);
-      // Ensure every needed slot falls within operating hours and is free
-      for (const reqTime of requiredTimes) {
-        if (timeToMinutes(reqTime) >= closeMin) return false;
-        const sid = makeSlotId(selectedDate, reqTime);
-        if (occupiedSlotIdSet.has(sid)) return false;
-      }
-      return true;
+      const required = getRequiredSlotTimes(startTime, durationNeeded, shopConfig);
+      return required.every((t) => !occupiedSlotIds.has(makeSlotId(selectedDate, t)));
     });
-  }, [selectedDate, shopConfig, occupiedSlotIdSet, totalDuration]);
+  }, [dayIsOpen, shopConfig, totalDuration, selectedDate, occupiedSlotIds]);
 
-  const groupedTimes = useMemo(() => {
-    const manha: string[] = [];
-    const tarde: string[] = [];
-    const noite: string[] = [];
-    for (const t of availableTimes) {
-      const m = timeToMinutes(t);
-      if (m < 12 * 60) manha.push(t);
-      else if (m < 18 * 60) tarde.push(t);
-      else noite.push(t);
-    }
-    return { manha, tarde, noite };
-  }, [availableTimes]);
-
-  const handleBack = () => {
-    setFormError('');
-    if (step === 1) {
-      onExit(false);
-    } else if (step === 2) {
-      setStep(1);
-    } else if (step === 3) {
-      setStep(2);
-    } else if (step === 4) {
-      setStep(3);
-    } else {
-      onExit(true);
-    }
-  };
-
-  const handlePhoneContinue = () => {
-    setFormError('');
-    const digits = normalizePhoneDigits(phone);
-    if (digits.length < 10 || digits.length > 11) {
-      setFormError('Informe um telefone válido com DDD (10 ou 11 dígitos).');
-      return;
-    }
-
-    setLookingUpPhone(true);
-    window.setTimeout(() => {
-      const existingProfile = lookupLocalClientProfile(phone);
-      if (existingProfile) {
-        setIsReturningClient(true);
-        if (!customerName.trim()) setCustomerName(existingProfile.name);
-        if (!birthDate.trim() && existingProfile.birthDate) {
-          setBirthDate(existingProfile.birthDate);
-        }
-      } else {
-        setIsReturningClient(false);
-      }
-      setLookingUpPhone(false);
-      setStep(4);
-    }, 260);
-  };
-
-  const handleConfirmBooking = async () => {
-    setFormError('');
-    const trimmedName = customerName.trim();
-    const digits = normalizePhoneDigits(phone);
-
-    if (trimmedName.length < 2) {
-      setFormError('Informe seu nome completo para confirmar o horário.');
-      return;
-    }
-    if (digits.length < 10 || digits.length > 11) {
-      setFormError('Informe um telefone válido com DDD.');
-      return;
-    }
-    if (selectedServices.length === 0 || !selectedTime) {
-      setFormError('Selecione ao menos um serviço e um horário.');
-      return;
-    }
-
-    const requiredTimes = getRequiredSlotTimes(selectedTime, totalDuration, shopConfig);
-    // Pre-check client-side against live snapshot
-    const hasConflict = requiredTimes.some((t) =>
-      occupiedSlotIdSet.has(makeSlotId(selectedDate, t))
-    );
-    if (hasConflict) {
-      setFormError(
-        'Este horário acabou de ser reservado por outro cliente. Escolha outro horário disponível.'
+  // Clear selected time if another client books it in real time or duration expands
+  useEffect(() => {
+    if (selectedTime && !loadingSlots && !availableTimeSlots.includes(selectedTime)) {
+      setSelectedTime('');
+      setSlotNotice(
+        'O horário escolhido ficou indisponível. Selecione outro horário livre abaixo.'
       );
+    }
+  }, [availableTimeSlots, selectedTime, loadingSlots]);
+
+  const handlePhoneChange = (raw: string) => {
+    const formatted = formatBrazilPhoneInput(raw);
+    setCustomerPhone(formatted);
+    setFormError('');
+
+    const digits = normalizePhoneDigits(formatted);
+    if (digits.length >= 10) {
+      const profile = lookupLocalClientProfile(formatted);
+      if (profile) {
+        if (!customerName.trim()) {
+          setCustomerName(profile.name);
+        }
+        setRecognizedClient(true);
+      } else {
+        setRecognizedClient(false);
+      }
+    } else {
+      setRecognizedClient(false);
+    }
+  };
+
+  const todayIso = useMemo(() => toIsoDate(new Date()), []);
+
+  const previewMessage = useMemo(() => {
+    return buildBookingWhatsAppMessage(
+      {
+        customerName: customerName.trim() || 'Seu nome',
+        customerPhone: customerPhone.trim() || '(11) 99999-9999',
+        serviceNames:
+          selectedServices.length > 0
+            ? selectedServices.map((s) => s.name)
+            : ['Selecione ao menos 1 serviço'],
+        dateIso: selectedDate,
+        startTime: selectedTime || '--:--',
+        totalPriceReais: totalPrice,
+        notes: notes.trim() || undefined,
+      },
+      shopProfile
+    );
+  }, [
+    customerName,
+    customerPhone,
+    selectedServices,
+    selectedDate,
+    selectedTime,
+    totalPrice,
+    notes,
+    shopProfile,
+  ]);
+
+  const openWhatsAppLink = (url: string) => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+
+    if (selectedServices.length === 0) {
+      setFormError('Selecione pelo menos 1 serviço para agendar.');
+      setShowServicePicker(true);
+      return;
+    }
+    if (!dayIsOpen) {
+      setFormError('A barbearia não funciona neste dia. Escolha outra data.');
+      return;
+    }
+    if (!selectedTime || !availableTimeSlots.includes(selectedTime)) {
+      setFormError('Escolha um horário disponível para continuar.');
+      return;
+    }
+
+    const phoneDigits = normalizePhoneDigits(customerPhone);
+    if (phoneDigits.length < 10) {
+      setFormError('Informe um número de WhatsApp válido com DDD.');
+      return;
+    }
+    if (customerName.trim().length < 2) {
+      setFormError('Informe seu nome para registrarmos o agendamento.');
       return;
     }
 
     setSubmitting(true);
     try {
+      const durationNeeded = Math.max(shopConfig.slotIntervalMin, totalDuration);
+      const requiredTimes = getRequiredSlotTimes(selectedTime, durationNeeded, shopConfig);
+
       const created = await createAtomicBooking({
-        customerName: trimmedName,
-        customerPhone: phone,
-        customerBirthDate: birthDate.trim() || undefined,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
         notes: notes.trim() || undefined,
         serviceIds: selectedServices.map((s) => s.id),
         serviceNames: selectedServices.map((s) => s.name),
@@ -288,846 +308,686 @@ export function BookingWizard({
         date: selectedDate,
         startTime: selectedTime,
         requiredTimes,
+        barberName: shopProfile.barberName,
       });
+
+      const waUrl = buildBookingWhatsAppUrl(
+        {
+          customerName: created.customerName,
+          customerPhone: created.customerPhone,
+          serviceNames: created.serviceNames,
+          dateIso: created.date,
+          startTime: created.startTime,
+          totalPriceReais: created.totalPriceReais,
+          notes: created.notes,
+        },
+        shopProfile
+      );
+
       setConfirmedBooking(created);
-      setStep(5);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : '';
-      if (msg.includes('Missing or insufficient permissions') || msg.includes('ALREADY_EXISTS')) {
-        setFormError(
-          'Esse horário acabou de ficar indisponível. Volte e selecione outro horário livre.'
-        );
-      } else {
-        setFormError(
-          'Não foi possível salvar seu agendamento agora. Tente novamente em instantes.'
-        );
+
+      try {
+        confetti({
+          particleCount: 55,
+          spread: 60,
+          origin: { y: 0.62 },
+          colors: ['#16A34A', '#111215', '#E5E7EB'],
+        });
+      } catch {
+        // Ignore confetti errors in reduced motion / headless environments
       }
+
+      // Immediately launch WhatsApp with the filled booking form
+      openWhatsAppLink(waUrl);
+    } catch {
+      setFormError(
+        'Esse horário acabou de ser preenchido por outro cliente. Escolha outro horário livre.'
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Calendar grid helper
-  const calendarDays = useMemo(() => {
-    const year = calendarMonth.getFullYear();
-    const month = calendarMonth.getMonth();
-    const firstDayOfWeek = new Date(year, month, 1).getDay();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    const cells: (string | null)[] = [];
-    for (let i = 0; i < firstDayOfWeek; i++) cells.push(null);
-    for (let day = 1; day <= daysInMonth; day++) {
-      cells.push(toIsoDate(new Date(year, month, day, 12, 0, 0)));
-    }
-    return cells;
-  }, [calendarMonth]);
+  // ==================== CONFIRMATION VIEW ====================
+  if (confirmedBooking) {
+    const waUrl = buildBookingWhatsAppUrl(
+      {
+        customerName: confirmedBooking.customerName,
+        customerPhone: confirmedBooking.customerPhone,
+        serviceNames: confirmedBooking.serviceNames,
+        dateIso: confirmedBooking.date,
+        startTime: confirmedBooking.startTime,
+        totalPriceReais: confirmedBooking.totalPriceReais,
+        notes: confirmedBooking.notes,
+      },
+      shopProfile
+    );
 
-  const isTodayOpen = isDateOpen(todayIso, shopConfig);
-  const isTomorrowOpen = isDateOpen(tomorrowIso, shopConfig);
-  const isCustomDateSelected = selectedDate !== todayIso && selectedDate !== tomorrowIso;
+    const finalMessage = buildBookingWhatsAppMessage(
+      {
+        customerName: confirmedBooking.customerName,
+        customerPhone: confirmedBooking.customerPhone,
+        serviceNames: confirmedBooking.serviceNames,
+        dateIso: confirmedBooking.date,
+        startTime: confirmedBooking.startTime,
+        totalPriceReais: confirmedBooking.totalPriceReais,
+        notes: confirmedBooking.notes,
+      },
+      shopProfile
+    );
 
-  return (
-    <div className="min-h-screen bg-[#F4F5F7] flex flex-col">
-      {/* Sticky Dark Top App Bar (Steps 1–4, identical to reference video) */}
-      {step !== 5 && (
+    return (
+      <div className="min-h-screen bg-[#F4F5F7]">
         <header className="sticky top-0 z-30 bg-[#111215] text-white border-b border-white/10">
-          <div className="max-w-2xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={handleBack}
-                aria-label="Voltar"
-                className="w-10 h-10 -ml-1.5 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
-              >
-                <ArrowLeft className="w-5 h-5" />
-              </button>
-              <div className="min-w-0">
-                <h1 className="font-display text-base font-bold leading-tight truncate">
-                  Agendar
-                </h1>
-                <p className="text-xs text-white/75 font-mono tabular-nums truncate">
-                  {selectedServices.length === 0
-                    ? 'Escolha os serviços'
-                    : `${selectedServices.length} ${
-                        selectedServices.length === 1 ? 'serviço' : 'serviços'
-                      } · ${formatCurrency(totalPrice)} · ${formatDuration(totalDuration)}`}
-                </p>
-              </div>
-            </div>
-
-            <div className="w-9 h-9 rounded-full bg-white p-0.5 shrink-0 overflow-hidden">
-              <img
-                src={SHOP_INFO.logoImage}
-                alt="Barbearia Maicon Douglas"
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain rounded-full"
-              />
-            </div>
-          </div>
-        </header>
-      )}
-
-      {/* Main Centered Container */}
-      <main className="flex-1 max-w-2xl w-full mx-auto px-4 py-5 pb-28">
-        {/* Summary Strip on Steps 2, 3, 4 */}
-        {(step === 2 || step === 3 || step === 4) && (
-          <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[#52525B] bg-white rounded-xl border border-[#E5E7EB] px-3.5 py-2.5">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+            <span className="font-display text-sm sm:text-base font-bold truncate">
+              {shopProfile.brandName}
+            </span>
             <button
               type="button"
-              onClick={() => setStep(1)}
-              className="inline-flex items-center gap-1.5 font-medium text-[#111215] hover:underline cursor-pointer"
+              onClick={() => onExit(true)}
+              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold whitespace-nowrap cursor-pointer"
             >
-              <Scissors className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate max-w-[200px] sm:max-w-xs">
-                {selectedServices.map((s) => s.name).join(' + ')}
-              </span>
-              <span className="font-mono tabular-nums text-[#52525B]">
-                · {formatCurrency(totalPrice)}
-              </span>
+              Início
             </button>
-            <span className="text-[#D4D4D8]" aria-hidden="true">
-              |
-            </span>
-            <span className="inline-flex items-center gap-1 font-medium text-[#111215]">
-              <User className="w-3.5 h-3.5" aria-hidden="true" />
-              {SHOP_INFO.barberName}
-            </span>
-            {(step === 3 || step === 4) && selectedTime && (
-              <>
-                <span className="text-[#D4D4D8]" aria-hidden="true">
-                  |
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setStep(2)}
-                  className="inline-flex items-center gap-1 font-mono tabular-nums font-semibold text-[#111215] hover:underline cursor-pointer"
-                >
-                  <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
-                  {formatDateShortPt(selectedDate)} · {selectedTime}
-                </button>
-              </>
-            )}
           </div>
-        )}
+        </header>
 
-        {/* ==================== STEP 1: SELECT SERVICES ==================== */}
-        {step === 1 && (
-          <div className="space-y-4">
-            <div>
-              <h2 className="font-display text-xl font-bold text-[#111215]">
-                Quais serviços?
-              </h2>
-              <p className="mt-1 text-sm text-[#52525B]">
-                Você pode escolher mais de um — eles serão agendados em sequência.
-              </p>
-            </div>
-
-            {SERVICE_CATEGORIES.map((category) => {
-              const items = SERVICES.filter((s) => s.categoryId === category.id);
-              return (
-                <div key={category.id} className="space-y-2.5">
-                  <div className="inline-flex items-center gap-1.5 bg-[#111215] text-white text-xs font-semibold px-3 py-1.5 rounded-lg">
-                    <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{category.title}</span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {items.map((service) => {
-                      const checked = selectedServiceIds.includes(service.id);
-                      return (
-                        <button
-                          key={service.id}
-                          type="button"
-                          onClick={() => onToggleService(service.id)}
-                          aria-pressed={checked}
-                          className={`w-full text-left p-3.5 rounded-2xl bg-white border-2 flex items-center gap-3.5 transition-all cursor-pointer ${
-                            checked
-                              ? 'border-[#111215] shadow-xs'
-                              : 'border-[#E5E7EB] hover:border-[#D4D4D8]'
-                          }`}
-                        >
-                          <ServiceImage
-                            src={service.imageUrl}
-                            alt={service.name}
-                            className="w-14 h-14 rounded-xl shrink-0"
-                          />
-                          <div className="flex-1 min-w-0">
-                            <p className="font-display text-sm sm:text-base font-bold text-[#111215] truncate">
-                              {service.name}
-                            </p>
-                            <p className="mt-0.5 text-xs sm:text-sm text-[#52525B] font-mono tabular-nums">
-                              {formatCurrency(service.priceReais)} · {formatDuration(service.durationMin)}
-                            </p>
-                          </div>
-                          <div
-                            className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border-2 transition-colors ${
-                              checked
-                                ? 'bg-[#111215] border-[#111215] text-white'
-                                : 'border-[#D4D4D8] bg-white'
-                            }`}
-                          >
-                            {checked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* ==================== STEP 2: CHOOSE DATE & TIME ==================== */}
-        {step === 2 && (
-          <div className="space-y-4">
-            <div>
-              <h2 className="font-display text-xl font-bold text-[#111215]">
-                Escolha o dia com {SHOP_INFO.barberName}
-              </h2>
-              <p className="mt-1 text-sm text-[#52525B]">
-                Selecione hoje, amanhã ou toque em “Outro dia” para abrir o calendário.
-              </p>
-            </div>
-
-            {/* Quick Date Buttons Card */}
-            <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4 space-y-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={!isTodayOpen}
-                  onClick={() => {
-                    setSelectedDate(todayIso);
-                    setShowCalendar(false);
-                  }}
-                  className={`min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    selectedDate === todayIso && !showCalendar
-                      ? 'bg-[#111215] text-white border-[#111215]'
-                      : 'bg-white text-[#111215] border-[#E5E7EB] hover:bg-[#F4F5F7]'
-                  }`}
-                >
-                  Hoje
-                </button>
-
-                <button
-                  type="button"
-                  disabled={!isTomorrowOpen}
-                  onClick={() => {
-                    setSelectedDate(tomorrowIso);
-                    setShowCalendar(false);
-                  }}
-                  className={`min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    selectedDate === tomorrowIso && !showCalendar
-                      ? 'bg-[#111215] text-white border-[#111215]'
-                      : 'bg-white text-[#111215] border-[#E5E7EB] hover:bg-[#F4F5F7]'
-                  }`}
-                >
-                  Amanhã
-                </button>
-
-                {isCustomDateSelected && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCalendar((v) => !v)}
-                    className="min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold font-mono tabular-nums bg-[#111215] text-white border border-[#111215] cursor-pointer"
-                  >
-                    {selectedDate.split('-').reverse().join('/')}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setShowCalendar((v) => !v)}
-                  className={`min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold border inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    showCalendar
-                      ? 'bg-[#111215] text-white border-[#111215]'
-                      : 'bg-white text-[#111215] border-[#E5E7EB] hover:bg-[#F4F5F7]'
-                  }`}
-                >
-                  <Calendar className="w-4 h-4" aria-hidden="true" />
-                  Outro dia
-                </button>
+        <main className="max-w-xl mx-auto px-4 py-8">
+          <motion.div
+            initial={{ opacity: 0, y: 12, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+            className="bg-white rounded-3xl border border-[#E5E7EB] p-6 sm:p-8 space-y-6 shadow-2xs"
+          >
+            <div className="text-center space-y-2">
+              <div className="w-14 h-14 rounded-full bg-emerald-50 border border-emerald-200 text-[#16A34A] flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-7 h-7" />
               </div>
+              <h1 className="font-display text-2xl font-bold text-[#111215]">
+                Horário reservado!
+              </h1>
+              <p className="text-sm text-[#52525B] leading-relaxed">
+                Seu horário já está garantido na agenda do {shopProfile.barberName}. Caso o WhatsApp não tenha aberto automaticamente, toque no botão verde abaixo para enviar seu formulário.
+              </p>
+            </div>
 
-              {/* Expandable Interactive Calendar */}
-              {showCalendar && (
-                <div className="pt-2 border-t border-[#F0F1F3]">
-                  <div className="flex items-center justify-between mb-3">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCalendarMonth(
-                          new Date(
-                            calendarMonth.getFullYear(),
-                            calendarMonth.getMonth() - 1,
-                            1
-                          )
-                        )
-                      }
-                      aria-label="Mês anterior"
-                      className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F4F5F7] text-[#111215] cursor-pointer"
-                    >
-                      <ChevronLeft className="w-5 h-5" />
-                    </button>
-                    <span className="font-display text-sm font-bold text-[#111215]">
-                      {MONTH_NAMES[calendarMonth.getMonth()]} {calendarMonth.getFullYear()}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCalendarMonth(
-                          new Date(
-                            calendarMonth.getFullYear(),
-                            calendarMonth.getMonth() + 1,
-                            1
-                          )
-                        )
-                      }
-                      aria-label="Próximo mês"
-                      className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#F4F5F7] text-[#111215] cursor-pointer"
-                    >
-                      <ChevronRight className="w-5 h-5" />
-                    </button>
-                  </div>
+            {/* Primary WhatsApp CTA */}
+            <a
+              href={waUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full min-h-[52px] px-5 py-3.5 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm sm:text-base font-bold flex items-center justify-center gap-2.5 shadow-sm transition-colors"
+            >
+              <MessageCircle className="w-5 h-5 shrink-0" />
+              Enviar no WhatsApp ({shopProfile.whatsappDisplay})
+            </a>
 
-                  <div className="grid grid-cols-7 gap-1 text-center text-xs font-medium text-[#71717A] mb-1.5">
-                    {WEEKDAY_NAMES_SHORT.map((d) => (
-                      <div key={d} className="py-1">
-                        {d}
-                      </div>
-                    ))}
-                  </div>
+            {/* Formatted Form Preview */}
+            <div className="rounded-2xl bg-[#FAFAFB] border border-[#E5E7EB] p-4 space-y-2">
+              <p className="text-xs font-semibold text-[#52525B]">
+                Resumo enviado para o barbeiro
+              </p>
+              <pre className="whitespace-pre-wrap font-sans text-xs sm:text-sm text-[#111215] leading-relaxed">
+                {finalMessage.replace(/\*/g, '')}
+              </pre>
+            </div>
 
-                  <div className="grid grid-cols-7 gap-1">
-                    {calendarDays.map((iso, idx) => {
-                      if (!iso) return <div key={`empty-${idx}`} />;
-                      const isPast = iso < todayIso;
-                      const open = isDateOpen(iso, shopConfig);
-                      const disabled = isPast || !open;
-                      const isSelected = iso === selectedDate;
-                      const dayNum = Number(iso.split('-')[2]);
+            {/* Secondary Utilities */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadBookingIcs(
+                    {
+                      bookingId: confirmedBooking.id,
+                      serviceNames: confirmedBooking.serviceNames,
+                      dateIso: confirmedBooking.date,
+                      startTime: confirmedBooking.startTime,
+                      durationMin: confirmedBooking.totalDurationMin,
+                      totalPriceReais: confirmedBooking.totalPriceReais,
+                    },
+                    shopProfile
+                  )
+                }
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs sm:text-sm font-semibold text-[#111215] inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <CalendarPlus className="w-4 h-4" />
+                Salvar na agenda (.ics)
+              </button>
 
-                      return (
-                        <button
-                          key={iso}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => {
-                            setSelectedDate(iso);
-                            setShowCalendar(false);
-                          }}
-                          className={`h-10 rounded-xl text-sm font-mono tabular-nums font-medium transition-colors ${
-                            isSelected
-                              ? 'bg-[#111215] text-white font-bold'
-                              : disabled
-                              ? 'text-[#D4D4D8] cursor-not-allowed'
-                              : 'text-[#111215] hover:bg-[#F4F5F7] cursor-pointer'
-                          }`}
-                        >
-                          {dayNum}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-2.5 text-xs text-[#71717A] text-center">
-                    Domingos e Segundas estão fechados conforme horário da barbearia.
+              <a
+                href={shopProfile.mapsDirectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs sm:text-sm font-semibold text-[#111215] inline-flex items-center justify-center gap-2"
+              >
+                <MapPin className="w-4 h-4" />
+                Ver endereço no mapa
+                <ExternalLink className="w-3.5 h-3.5 text-[#71717A]" />
+              </a>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onExit(true)}
+              className="w-full min-h-[44px] rounded-xl text-sm font-semibold text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7] transition-colors cursor-pointer"
+            >
+              Voltar para a vitrine
+            </button>
+          </motion.div>
+        </main>
+      </div>
+    );
+  }
+
+  // ==================== SINGLE-SCREEN DIRECT BOOKING FORM ====================
+  const canSubmit =
+    selectedServices.length > 0 &&
+    dayIsOpen &&
+    Boolean(selectedTime) &&
+    normalizePhoneDigits(customerPhone).length >= 10 &&
+    customerName.trim().length >= 2 &&
+    !submitting;
+
+  return (
+    <div className="min-h-screen bg-[#F4F5F7] pb-28 lg:pb-12">
+      {/* Compact Top Bar */}
+      <header className="sticky top-0 z-30 bg-[#111215] text-white border-b border-white/10">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
+          <button
+            type="button"
+            onClick={() => onExit(false)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Voltar
+          </button>
+
+          <div className="min-w-0 text-right sm:text-center">
+            <h1 className="font-display text-sm sm:text-base font-bold truncate">
+              Agendar Horário
+            </h1>
+          </div>
+
+          <div className="hidden sm:block text-xs text-white/70 font-mono tabular-nums whitespace-nowrap">
+            {shopProfile.whatsappDisplay}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <form
+          onSubmit={(e) => void handleSubmit(e)}
+          className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+        >
+          {/* ==================== LEFT COLUMN: 3 DIRECT FORM BLOCKS ==================== */}
+          <div className="lg:col-span-7 space-y-5">
+            {/* BLOCK 1: SERVIÇOS */}
+            <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                    1. Serviços escolhidos
+                  </h2>
+                  <p className="text-xs text-[#71717A] mt-0.5">
+                    Você pode combinar corte, barba, sobrancelha ou tratamentos.
                   </p>
                 </div>
-              )}
-            </div>
 
-            {/* Available Time Slots Card */}
-            <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4 sm:p-5 space-y-5">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-base font-bold text-[#111215]">
-                  {formatDateLongPt(selectedDate)}
-                </h3>
-                <span className="text-xs text-[#71717A] font-mono tabular-nums">
-                  {formatDuration(totalDuration)}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowServicePicker((prev) => !prev)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F4F5F7] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  {showServicePicker ? (
+                    <>
+                      <ChevronUp className="w-4 h-4" />
+                      Fechar lista
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4" />
+                      Adicionar
+                    </>
+                  )}
+                </button>
               </div>
 
-              {slotError && (
-                <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700 flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{slotError}</span>
-                </div>
-              )}
-
-              {loadingSlots ? (
-                <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
-                  {Array.from({ length: 10 }).map((_, i) => (
+              {selectedServices.length > 0 ? (
+                <div className="divide-y divide-[#F0F1F3] border border-[#E5E7EB] rounded-xl overflow-hidden">
+                  {selectedServices.map((svc) => (
                     <div
-                      key={i}
-                      className="h-11 rounded-xl bg-[#F4F5F7] animate-pulse"
-                    />
+                      key={svc.id}
+                      className="p-3 flex items-center justify-between gap-3 bg-white"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <ServiceImage
+                          src={svc.imageUrl}
+                          alt={svc.name}
+                          className="w-11 h-11 rounded-lg shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-display text-sm font-bold text-[#111215] truncate">
+                            {svc.name}
+                          </p>
+                          <p className="text-xs text-[#71717A] font-mono tabular-nums">
+                            {formatCurrency(svc.priceReais)} · {formatDuration(svc.durationMin)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleService(svc.id)}
+                        aria-label={`Remover ${svc.name}`}
+                        className="min-h-[38px] min-w-[38px] rounded-lg text-[#71717A] hover:text-red-600 hover:bg-red-50 flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   ))}
                 </div>
-              ) : !isDateOpen(selectedDate, shopConfig) ? (
-                <div className="py-8 text-center">
-                  <p className="text-sm font-semibold text-[#111215]">
-                    Barbearia fechada neste dia
-                  </p>
-                  <p className="mt-1 text-xs text-[#71717A]">
-                    Toque em “Outro dia” para escolher de Terça a Sábado.
-                  </p>
-                </div>
-              ) : availableTimes.length === 0 ? (
-                <div className="py-8 text-center">
-                  <p className="text-sm font-semibold text-[#111215]">
-                    Sem horários livres para esta data
-                  </p>
-                  <p className="mt-1 text-xs text-[#71717A]">
-                    Todos os horários já foram preenchidos ou encerraram por hoje. Escolha outro dia acima.
-                  </p>
-                </div>
               ) : (
-                <div className="space-y-5">
-                  {(
-                    [
-                      { label: 'Manhã', items: groupedTimes.manha },
-                      { label: 'Tarde', items: groupedTimes.tarde },
-                      { label: 'Noite', items: groupedTimes.noite },
-                    ] as const
-                  ).map(
-                    (period) =>
-                      period.items.length > 0 && (
-                        <div key={period.label} className="space-y-2.5">
-                          <p className="text-xs font-semibold text-[#71717A] flex items-center gap-1.5">
-                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{period.label}</span>
-                          </p>
-                          <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
-                            {period.items.map((timeStr) => {
-                              const active = selectedTime === timeStr;
-                              return (
-                                <button
-                                  key={timeStr}
-                                  type="button"
-                                  onClick={() => {
-                                    setSelectedTime(timeStr);
-                                    setStep(3);
-                                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                                  }}
-                                  className={`min-h-[44px] rounded-xl border text-sm font-mono tabular-nums font-semibold transition-all active:scale-[0.97] cursor-pointer ${
-                                    active
-                                      ? 'bg-[#111215] text-white border-[#111215]'
-                                      : 'bg-white text-[#111215] border-[#E5E7EB] hover:border-[#111215] hover:bg-[#FAFAFB]'
-                                  }`}
-                                >
-                                  {timeStr}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )
-                  )}
+                <div className="rounded-xl border border-dashed border-[#D4D4D8] p-4 text-center text-xs text-[#71717A]">
+                  Nenhum serviço marcado ainda. Selecione abaixo o que deseja fazer.
                 </div>
               )}
-            </div>
-          </div>
-        )}
 
-        {/* ==================== STEP 3: PHONE IDENTIFICATION ==================== */}
-        {step === 3 && (
-          <div className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5">
-            <div>
-              <h2 className="font-display text-xl font-bold text-[#111215]">
-                Quase lá!
-              </h2>
-              <p className="mt-1 text-sm text-[#52525B] leading-relaxed">
-                Informe seu telefone para continuar. Se você já agendou neste aparelho, agilizamos seu cadastro automaticamente.
-              </p>
-            </div>
+              {/* Expandable Quick Service Picker */}
+              <AnimatePresence initial={false}>
+                {showServicePicker && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                    className="pt-2 space-y-4 border-t border-[#F0F1F3]"
+                  >
+                  {SERVICE_CATEGORIES.map((category) => {
+                    const items = activeServices.filter((s) => s.categoryId === category.id);
+                    if (items.length === 0) return null;
+                    return (
+                      <div key={category.id} className="space-y-2">
+                        <p className="text-xs font-semibold text-[#52525B]">
+                          {category.title}
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {items.map((svc) => {
+                            const checked = selectedServiceIds.includes(svc.id);
+                            return (
+                              <button
+                                key={svc.id}
+                                type="button"
+                                onClick={() => onToggleService(svc.id)}
+                                className={`min-h-[52px] px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                  checked
+                                    ? 'bg-[#111215] text-white border-[#111215]'
+                                    : 'bg-[#FAFAFB] text-[#111215] border-[#E5E7EB] hover:border-[#A1A1AA]'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs sm:text-sm font-semibold truncate">
+                                    {svc.name}
+                                  </p>
+                                  <p
+                                    className={`text-[11px] font-mono tabular-nums ${
+                                      checked ? 'text-white/75' : 'text-[#71717A]'
+                                    }`}
+                                  >
+                                    {formatCurrency(svc.priceReais)} ·{' '}
+                                    {formatDuration(svc.durationMin)}
+                                  </p>
+                                </div>
+                                <span
+                                  className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${
+                                    checked
+                                      ? 'bg-white text-[#111215]'
+                                      : 'border border-[#D4D4D8] bg-white'
+                                  }`}
+                                >
+                                  {checked && <Check className="w-3.5 h-3.5" />}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </section>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handlePhoneContinue();
-              }}
-              className="space-y-4"
-            >
-              <div>
-                <label
-                  htmlFor="booking-phone"
-                  className="block text-sm font-semibold text-[#111215] mb-1.5"
-                >
-                  Telefone (com DDD)
+            {/* BLOCK 2: DATA E HORÁRIO LIVRE */}
+            <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                    2. Escolha o dia e o horário
+                  </h2>
+                  <p className="text-xs text-[#71717A] mt-0.5">
+                    Apenas horários livres na agenda do {shopProfile.barberName} aparecem abaixo.
+                  </p>
+                </div>
+
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[#D4D4D8] bg-[#FAFAFB] text-xs font-semibold text-[#111215] self-start cursor-pointer">
+                  <Calendar className="w-3.5 h-3.5 text-[#52525B]" />
+                  <span>Outra data:</span>
+                  <input
+                    type="date"
+                    min={todayIso}
+                    value={selectedDate}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        setSelectedDate(e.target.value);
+                        setSelectedTime('');
+                        setFormError('');
+                      }
+                    }}
+                    className="bg-transparent font-mono tabular-nums text-xs font-bold text-[#111215] focus:outline-none cursor-pointer"
+                  />
                 </label>
-                <div className="flex items-center rounded-xl border-2 border-[#D4D4D8] focus-within:border-[#111215] bg-white overflow-hidden transition-colors">
-                  <div className="px-3.5 py-3 bg-[#F4F5F7] border-r border-[#E5E7EB] text-sm font-semibold text-[#111215] flex items-center gap-1.5 shrink-0 select-none">
-                    <span className="text-xs font-mono">BR</span>
-                    <span className="font-mono">+55</span>
+              </div>
+
+              {/* Horizontal Quick Open-Days Strip */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+                {upcomingOpenDates.map((iso) => {
+                  const dt = parseIsoDate(iso);
+                  const weekday = WEEKDAY_NAMES_SHORT[dt.getDay()];
+                  const dayShort = formatDateShortPt(iso);
+                  const active = selectedDate === iso;
+                  return (
+                    <button
+                      key={iso}
+                      type="button"
+                      onClick={() => {
+                        setSelectedDate(iso);
+                        setSelectedTime('');
+                        setFormError('');
+                      }}
+                      className={`min-h-[56px] min-w-[72px] px-3 py-2 rounded-xl border flex flex-col items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#111215] text-white border-[#111215]'
+                          : 'bg-[#FAFAFB] text-[#111215] border-[#E5E7EB] hover:border-[#A1A1AA]'
+                      }`}
+                    >
+                      <span
+                        className={`text-[11px] font-medium ${
+                          active ? 'text-white/75' : 'text-[#71717A]'
+                        }`}
+                      >
+                        {weekday}
+                      </span>
+                      <span className="font-mono tabular-nums text-sm font-bold mt-0.5">
+                        {dayShort}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Time Slots Grid */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between text-xs text-[#52525B]">
+                  <span className="font-semibold text-[#111215]">
+                    {formatDateLongPt(selectedDate)}
+                  </span>
+                  <span className="font-mono tabular-nums text-[#71717A]">
+                    {loadingSlots
+                      ? 'Atualizando...'
+                      : `${availableTimeSlots.length} livres`}
+                  </span>
+                </div>
+
+                {slotNotice && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{slotNotice}</span>
                   </div>
+                )}
+
+                {!dayIsOpen ? (
+                  <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-5 text-center space-y-1">
+                    <p className="text-sm font-semibold text-[#111215]">
+                      Barbearia fechada nesta data
+                    </p>
+                    <p className="text-xs text-[#71717A]">
+                      Selecione um dos dias disponíveis acima para ver os horários livres.
+                    </p>
+                  </div>
+                ) : loadingSlots ? (
+                  <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#71717A]">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Consultando horários livres...
+                  </div>
+                ) : availableTimeSlots.length === 0 ? (
+                  <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-5 text-center space-y-1">
+                    <p className="text-sm font-semibold text-[#111215]">
+                      Sem horários livres neste dia
+                    </p>
+                    <p className="text-xs text-[#71717A]">
+                      Toque em outra data acima para encontrar o próximo horário disponível.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                    {availableTimeSlots.map((timeStr) => {
+                      const active = selectedTime === timeStr;
+                      return (
+                        <button
+                          key={timeStr}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTime(timeStr);
+                            setSlotNotice('');
+                            setFormError('');
+                          }}
+                          className={`min-h-[46px] px-2 py-2 rounded-xl border font-mono tabular-nums text-sm font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#111215] text-white border-[#111215]'
+                              : 'bg-white text-[#111215] border-[#E5E7EB] hover:border-[#111215]'
+                          }`}
+                        >
+                          {timeStr}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* BLOCK 3: SEUS DADOS */}
+            <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-4">
+              <div>
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                  3. Seus dados
+                </h2>
+                <p className="text-xs text-[#71717A] mt-0.5">
+                  Essas informações vão organizadas no formulário direto para o WhatsApp do barbeiro.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label
+                    htmlFor="booking-phone"
+                    className="block text-xs font-semibold text-[#111215] mb-1.5"
+                  >
+                    Seu WhatsApp / Telefone *
+                  </label>
                   <input
                     id="booking-phone"
                     type="tel"
                     inputMode="tel"
-                    autoFocus
+                    autoComplete="tel"
                     placeholder="(11) 99999-9999"
-                    value={phone}
-                    onChange={(e) => {
-                      setFormError('');
-                      setPhone(formatBrazilPhoneInput(e.target.value));
-                    }}
-                    className="w-full px-3.5 py-3 text-base font-mono tabular-nums text-[#111215] placeholder:text-[#A1A1AA] focus:outline-none"
+                    value={customerPhone}
+                    onChange={(e) => handlePhoneChange(e.target.value)}
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm text-[#111215] focus:border-[#111215] focus:outline-none"
                   />
+                  {recognizedClient && (
+                    <p className="mt-1 text-xs font-medium text-[#16A34A]">
+                      Que bom te ver de volta! Preenchemos seu nome.
+                    </p>
+                  )}
                 </div>
-              </div>
 
-              {formError && (
-                <p className="text-xs font-medium text-red-600 flex items-center gap-1.5">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  {formError}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                disabled={lookingUpPhone}
-                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#27272A] disabled:opacity-60 transition-colors cursor-pointer"
-              >
-                {lookingUpPhone ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Buscando...
-                  </>
-                ) : (
-                  <>
-                    Continuar
-                    <ArrowRight className="w-4 h-4" />
-                  </>
-                )}
-              </button>
-            </form>
-          </div>
-        )}
-
-        {/* ==================== STEP 4: CONFIRM BOOKING ==================== */}
-        {step === 4 && (
-          <div className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5">
-            <h2 className="font-display text-xl font-bold text-[#111215]">
-              Confirme seu agendamento
-            </h2>
-
-            {/* Structured Summary Box */}
-            <div className="rounded-xl bg-[#F4F5F7] p-4 space-y-2 text-sm text-[#111215]">
-              <div className="flex items-start gap-2.5">
-                <Scissors className="w-4 h-4 text-[#52525B] shrink-0 mt-0.5" aria-hidden="true" />
                 <div>
-                  <span className="font-semibold">
-                    {selectedServices.map((s) => s.name).join(' + ')}
-                  </span>
-                  <span className="ml-2 text-xs text-[#71717A] font-mono tabular-nums">
-                    {formatDuration(totalDuration)}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <User className="w-4 h-4 text-[#52525B] shrink-0" aria-hidden="true" />
-                <span>{SHOP_INFO.barberName}</span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <Calendar className="w-4 h-4 text-[#52525B] shrink-0" aria-hidden="true" />
-                <span className="font-medium">
-                  {formatDateLongPt(selectedDate)} ·{' '}
-                  <span className="font-mono tabular-nums">{selectedTime}</span>
-                </span>
-              </div>
-              <div className="flex items-center gap-2.5 pt-1 border-t border-[#E5E7EB]">
-                <span className="font-mono tabular-nums font-bold text-base text-[#111215]">
-                  {formatCurrency(totalPrice)}
-                </span>
-                <span className="text-xs text-[#71717A]">
-                  · Pagamento no local
-                </span>
-              </div>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleConfirmBooking();
-              }}
-              className="space-y-4"
-            >
-              <div>
-                <label
-                  htmlFor="confirm-name"
-                  className="block text-sm font-semibold text-[#111215] mb-1.5"
-                >
-                  Nome completo
-                </label>
-                <input
-                  id="confirm-name"
-                  type="text"
-                  required
-                  maxLength={80}
-                  placeholder="Seu nome e sobrenome"
-                  value={customerName}
-                  onChange={(e) => {
-                    setFormError('');
-                    setCustomerName(e.target.value);
-                  }}
-                  className="w-full px-3.5 py-3 rounded-xl border border-[#D4D4D8] focus:border-[#111215] focus:outline-none text-sm text-[#111215]"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="confirm-phone"
-                  className="block text-sm font-semibold text-[#111215] mb-1.5"
-                >
-                  Telefone
-                </label>
-                <div className="flex items-center rounded-xl border border-[#D4D4D8] focus-within:border-[#111215] overflow-hidden">
-                  <div className="px-3 py-3 bg-[#F4F5F7] border-r border-[#E5E7EB] text-xs font-mono font-semibold text-[#111215]">
-                    BR +55
-                  </div>
+                  <label
+                    htmlFor="booking-name"
+                    className="block text-xs font-semibold text-[#111215] mb-1.5"
+                  >
+                    Seu Nome *
+                  </label>
                   <input
-                    id="confirm-phone"
-                    type="tel"
-                    inputMode="tel"
-                    required
-                    value={phone}
-                    onChange={(e) => setPhone(formatBrazilPhoneInput(e.target.value))}
-                    className="w-full px-3.5 py-3 text-sm font-mono tabular-nums text-[#111215] focus:outline-none"
+                    id="booking-name"
+                    type="text"
+                    autoComplete="name"
+                    maxLength={80}
+                    placeholder="Ex: Carlos Silva"
+                    value={customerName}
+                    onChange={(e) => {
+                      setCustomerName(e.target.value);
+                      setFormError('');
+                    }}
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
                 <label
-                  htmlFor="confirm-birth"
-                  className="block text-sm font-semibold text-[#111215] mb-1.5"
+                  htmlFor="booking-notes"
+                  className="block text-xs font-semibold text-[#111215] mb-1.5"
                 >
-                  Data de nascimento <span className="font-normal text-[#71717A]">(opcional)</span>
-                </label>
-                <input
-                  id="confirm-birth"
-                  type="text"
-                  maxLength={20}
-                  placeholder="Ex: 24/03/2001"
-                  value={birthDate}
-                  onChange={(e) => setBirthDate(e.target.value)}
-                  className="w-full px-3.5 py-3 rounded-xl border border-[#D4D4D8] focus:border-[#111215] focus:outline-none text-sm text-[#111215]"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="confirm-notes"
-                  className="block text-sm font-semibold text-[#111215] mb-1.5"
-                >
-                  Observações <span className="font-normal text-[#71717A]">(opcional)</span>
+                  Observações{' '}
+                  <span className="font-normal text-[#71717A]">(opcional)</span>
                 </label>
                 <textarea
-                  id="confirm-notes"
+                  id="booking-notes"
                   rows={2}
-                  maxLength={300}
-                  placeholder="Ex: degradê navalhado, risco lateral, preferência de horário..."
+                  maxLength={240}
+                  placeholder="Ex: degradê bem baixo, risco na lateral, barba na navalha..."
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] focus:border-[#111215] focus:outline-none text-sm text-[#111215] resize-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none resize-none"
                 />
               </div>
+            </section>
+          </div>
 
-              {isReturningClient && (
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-center">
-                  <p className="text-xs font-bold text-emerald-800">
-                    Bem-vindo(a) de volta!
-                  </p>
-                  <p className="text-xs text-emerald-700 mt-0.5">
-                    Confira seus dados antes de confirmar.
+          {/* ==================== RIGHT COLUMN: SUMMARY + DIRECT WHATSAPP SUBMIT ==================== */}
+          <aside className="lg:col-span-5 lg:sticky lg:top-20 space-y-4">
+            <div className="bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#F0F1F3]">
+                <div className="flex items-center gap-2">
+                  <Scissors className="w-4 h-4 text-[#111215]" />
+                  <h2 className="font-display text-base font-bold text-[#111215]">
+                    Resumo para o WhatsApp
+                  </h2>
+                </div>
+                <span className="text-xs text-[#71717A] font-mono tabular-nums">
+                  {formatDuration(totalDuration || 0)}
+                </span>
+              </div>
+
+              {/* Clean Live Preview of the Form Message */}
+              <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-[#71717A]">
+                  <span>Destino: {shopProfile.barberName}</span>
+                  <span className="font-mono tabular-nums">
+                    {shopProfile.whatsappDisplay}
+                  </span>
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-xs text-[#111215] leading-relaxed">
+                  {previewMessage.replace(/\*/g, '')}
+                </pre>
+              </div>
+
+              {/* Total Row */}
+              <div className="flex items-center justify-between pt-1">
+                <div>
+                  <p className="text-xs text-[#71717A]">Total estimado</p>
+                  <p className="text-xs text-[#52525B] inline-flex items-center gap-1 mt-0.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    {selectedTime
+                      ? `${formatDateShortPt(selectedDate)} às ${selectedTime}`
+                      : 'Selecione um horário'}
                   </p>
                 </div>
-              )}
+                <p className="font-mono tabular-nums text-2xl font-bold text-[#111215]">
+                  {formatCurrency(totalPrice)}
+                </p>
+              </div>
 
               {formError && (
                 <div className="rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700 flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <div>
-                    <p>{formError}</p>
-                    {formError.includes('horário') && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFormError('');
-                          setStep(2);
-                        }}
-                        className="mt-1.5 underline font-semibold cursor-pointer"
-                      >
-                        Escolher outro horário
-                      </button>
-                    )}
-                  </div>
+                  <span>{formError}</span>
                 </div>
               )}
 
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#27272A] disabled:opacity-60 transition-colors cursor-pointer"
+                className={`w-full min-h-[52px] px-5 py-3 rounded-2xl text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                  canSubmit
+                    ? 'bg-[#16A34A] hover:bg-[#15803D] shadow-sm'
+                    : 'bg-[#111215] hover:bg-[#27272A]'
+                } disabled:opacity-60`}
               >
                 {submitting ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Confirmando...
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                    Reservando horário...
                   </>
                 ) : (
-                  'Confirmar agendamento'
+                  <>
+                    <MessageCircle className="w-5 h-5 shrink-0" />
+                    Confirmar e enviar no WhatsApp
+                  </>
                 )}
               </button>
-            </form>
-          </div>
-        )}
 
-        {/* ==================== STEP 5: SUCCESS SCREEN ==================== */}
-        {step === 5 && confirmedBooking && (
-          <div className="pt-4 sm:pt-8 space-y-5">
-            <div className="text-center space-y-2">
-              <div className="w-16 h-16 rounded-full bg-[#16A34A] text-white flex items-center justify-center mx-auto shadow-lg shadow-emerald-600/25">
-                <Check className="w-9 h-9 stroke-[3]" />
-              </div>
-              <h1 className="font-display text-2xl font-extrabold text-[#111215]">
-                Agendamento confirmado!
-              </h1>
-              <p className="text-sm text-[#52525B]">
-                Guarde estas informações — te esperamos lá.
+              <p className="text-[11px] text-center text-[#71717A] leading-relaxed">
+                Seu horário fica reservado na agenda na hora e o WhatsApp abre pronto para você clicar em enviar.
               </p>
             </div>
+          </aside>
 
-            <div className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-3.5 text-sm shadow-2xs">
-              <div className="flex items-start gap-3">
-                <Scissors className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
-                <p className="font-display font-bold text-[#111215]">
-                  {SHOP_INFO.brandName}
+          {/* Compact Mobile Sticky Submit Bar (respecting <= 15% mobile height) */}
+          <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-[#E5E7EB] px-4 py-3">
+            <div className="max-w-xl mx-auto flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] text-[#71717A] truncate">
+                  {selectedTime
+                    ? `${formatDateShortPt(selectedDate)} · ${selectedTime}`
+                    : 'Escolha o horário'}
+                </p>
+                <p className="font-mono tabular-nums text-base font-bold text-[#111215]">
+                  {formatCurrency(totalPrice)}
                 </p>
               </div>
-
-              <div className="flex items-start gap-3 text-[#3F3F46]">
-                <MapPin className="w-4 h-4 text-[#52525B] shrink-0 mt-0.5" aria-hidden="true" />
-                <p className="leading-snug">
-                  {SHOP_INFO.addressShort} —{' '}
-                  <a
-                    href={SHOP_INFO.mapsDirectUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-[#111215] underline underline-offset-2 inline-flex items-center gap-0.5 hover:text-[#27272A]"
-                  >
-                    ver no mapa
-                    <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                  </a>
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3 text-[#111215]">
-                <Calendar className="w-4 h-4 text-[#52525B] shrink-0" aria-hidden="true" />
-                <span className="font-semibold">
-                  {formatDateLongPt(confirmedBooking.date)} ·{' '}
-                  <span className="font-mono tabular-nums">{confirmedBooking.startTime}</span>
-                </span>
-              </div>
-
-              <div className="flex items-start gap-3 text-[#111215]">
-                <Clock className="w-4 h-4 text-[#52525B] shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <span>{confirmedBooking.serviceNames.join(' + ')}</span>
-                  <span className="ml-2 text-xs text-[#71717A] font-mono tabular-nums">
-                    {formatDuration(confirmedBooking.totalDurationMin)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 text-[#111215]">
-                <User className="w-4 h-4 text-[#52525B] shrink-0" aria-hidden="true" />
-                <span>{confirmedBooking.barberName}</span>
-              </div>
-
-              <div className="pt-2.5 border-t border-[#F0F1F3] flex items-center justify-between">
-                <span className="text-xs text-[#71717A]">Valor total</span>
-                <span className="font-mono tabular-nums text-base font-bold text-[#111215]">
-                  {formatCurrency(confirmedBooking.totalPriceReais)}
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-3">
               <button
-                type="button"
-                onClick={() =>
-                  downloadBookingIcs({
-                    bookingId: confirmedBooking.id,
-                    serviceNames: confirmedBooking.serviceNames,
-                    dateIso: confirmedBooking.date,
-                    startTime: confirmedBooking.startTime,
-                    durationMin: confirmedBooking.totalDurationMin,
-                    totalPriceReais: confirmedBooking.totalPriceReais,
-                  })
-                }
-                className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#27272A] active:scale-[0.98] transition-all cursor-pointer"
+                type="submit"
+                disabled={submitting}
+                className="min-h-[46px] px-4 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap disabled:opacity-60 cursor-pointer"
               >
-                <CalendarPlus className="w-4 h-4" aria-hidden="true" />
-                Adicionar à Agenda (.ics)
-              </button>
-
-              <p className="text-center text-xs text-[#71717A] pt-1">
-                Envie seu comprovante ou avise se precisar remarcar pelo WhatsApp:
-              </p>
-
-              <a
-                href={buildBookingWhatsAppUrl({
-                  customerName: confirmedBooking.customerName,
-                  serviceNames: confirmedBooking.serviceNames,
-                  dateIso: confirmedBooking.date,
-                  startTime: confirmedBooking.startTime,
-                  totalPriceReais: confirmedBooking.totalPriceReais,
-                  notes: confirmedBooking.notes,
-                })}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#16A34A] text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#15803D] active:scale-[0.98] transition-all"
-              >
-                <MessageCircle className="w-4 h-4" aria-hidden="true" />
-                Chamar no WhatsApp
-              </a>
-
-              <button
-                type="button"
-                onClick={() => onExit(true)}
-                className="w-full min-h-[44px] text-sm font-semibold text-[#52525B] hover:text-[#111215] transition-colors cursor-pointer"
-              >
-                Voltar ao início
+                {submitting ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                )}
+                Enviar no WhatsApp
               </button>
             </div>
           </div>
-        )}
+        </form>
       </main>
-
-      {/* Step 1 Sticky Bottom CTA */}
-      {step === 1 && (
-        <div className="fixed bottom-0 inset-x-0 z-30 p-3.5 bg-gradient-to-t from-[#F4F5F7] via-[#F4F5F7]/95 to-transparent">
-          <div className="max-w-2xl mx-auto">
-            <button
-              type="button"
-              disabled={selectedServices.length === 0}
-              onClick={() => {
-                setStep(2);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              className="w-full min-h-[50px] px-5 py-3 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-xl shadow-black/15 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[#27272A] active:scale-[0.98] transition-all cursor-pointer"
-            >
-              <span>
-                {selectedServices.length === 0
-                  ? 'Selecione ao menos 1 serviço'
-                  : `Continuar · ${formatCurrency(totalPrice)}`}
-              </span>
-              {selectedServices.length > 0 && <ArrowRight className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -14,8 +14,16 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
-import { SHOP_INFO } from '../data/catalog';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  DEFAULT_MONTHLY_PLANS,
+  DEFAULT_SERVICES,
+  DEFAULT_SHOP_PROFILE,
+  type BarbershopService,
+  type MonthlyPlan,
+  type ServiceCategoryId,
+  type ShopProfileData,
+} from '../data/catalog';
 import {
   DEFAULT_SHOP_CONFIG,
   makeSlotId,
@@ -54,6 +62,12 @@ export interface BookingRecord {
   status: BookingStatus;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface AdminEmailRecord {
+  email: string;
+  name: string;
+  role: 'admin';
 }
 
 export interface LocalClientProfile {
@@ -100,24 +114,29 @@ export function saveLocalClientProfile(profile: {
   }
 }
 
+// --- Shop Config ---
 export async function fetchShopConfig(): Promise<ShopConfigData> {
-  const path = 'shopConfig/main';
   try {
     const snap = await getDoc(doc(db, 'shopConfig', 'main'));
-    if (!snap.exists()) {
-      return DEFAULT_SHOP_CONFIG;
-    }
+    if (!snap.exists()) return DEFAULT_SHOP_CONFIG;
     const data = snap.data();
     return {
-      openDays: Array.isArray(data.openDays) && data.openDays.length > 0 ? data.openDays : DEFAULT_SHOP_CONFIG.openDays,
+      openDays:
+        Array.isArray(data.openDays) && data.openDays.length > 0
+          ? data.openDays
+          : DEFAULT_SHOP_CONFIG.openDays,
       openHour: typeof data.openHour === 'string' ? data.openHour : DEFAULT_SHOP_CONFIG.openHour,
-      closeHour: typeof data.closeHour === 'string' ? data.closeHour : DEFAULT_SHOP_CONFIG.closeHour,
+      closeHour:
+        typeof data.closeHour === 'string' ? data.closeHour : DEFAULT_SHOP_CONFIG.closeHour,
       slotIntervalMin:
-        typeof data.slotIntervalMin === 'number' ? data.slotIntervalMin : DEFAULT_SHOP_CONFIG.slotIntervalMin,
+        typeof data.slotIntervalMin === 'number'
+          ? data.slotIntervalMin
+          : DEFAULT_SHOP_CONFIG.slotIntervalMin,
       notice: typeof data.notice === 'string' ? data.notice : '',
+      soundAlerts:
+        typeof data.soundAlerts === 'boolean' ? data.soundAlerts : DEFAULT_SHOP_CONFIG.soundAlerts,
     };
   } catch (error) {
-    // If permission denied or offline, fall back gracefully only after logging structured context
     console.warn('Could not read shopConfig/main, using defaults:', error);
     return DEFAULT_SHOP_CONFIG;
   }
@@ -131,6 +150,7 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
       openHour: config.openHour.slice(0, 5),
       closeHour: config.closeHour.slice(0, 5),
       slotIntervalMin: config.slotIntervalMin,
+      soundAlerts: config.soundAlerts !== false,
       updatedAt: serverTimestamp(),
     };
     if (config.notice && config.notice.trim()) {
@@ -142,20 +162,288 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
   }
 }
 
-export async function fetchSlotsForDate(dateIso: string): Promise<SlotRecord[]> {
-  const path = 'slots';
+// --- Shop Profile ---
+export async function fetchShopProfile(): Promise<ShopProfileData> {
   try {
-    const q = query(collection(db, path), where('date', '==', dateIso), limit(60));
+    const snap = await getDoc(doc(db, 'shopProfile', 'main'));
+    if (!snap.exists()) return DEFAULT_SHOP_PROFILE;
+    const d = snap.data();
+    return {
+      brandName: typeof d.brandName === 'string' ? d.brandName : DEFAULT_SHOP_PROFILE.brandName,
+      barberName: typeof d.barberName === 'string' ? d.barberName : DEFAULT_SHOP_PROFILE.barberName,
+      tagline: typeof d.tagline === 'string' ? d.tagline : DEFAULT_SHOP_PROFILE.tagline,
+      welcomeText:
+        typeof d.welcomeText === 'string' ? d.welcomeText : DEFAULT_SHOP_PROFILE.welcomeText,
+      address: typeof d.address === 'string' ? d.address : DEFAULT_SHOP_PROFILE.address,
+      addressShort:
+        typeof d.addressShort === 'string' ? d.addressShort : DEFAULT_SHOP_PROFILE.addressShort,
+      mapsDirectUrl:
+        typeof d.mapsDirectUrl === 'string' ? d.mapsDirectUrl : DEFAULT_SHOP_PROFILE.mapsDirectUrl,
+      whatsappNumber:
+        typeof d.whatsappNumber === 'string'
+          ? d.whatsappNumber
+          : DEFAULT_SHOP_PROFILE.whatsappNumber,
+      whatsappDisplay:
+        typeof d.whatsappDisplay === 'string'
+          ? d.whatsappDisplay
+          : DEFAULT_SHOP_PROFILE.whatsappDisplay,
+      instagramHandle:
+        typeof d.instagramHandle === 'string'
+          ? d.instagramHandle
+          : DEFAULT_SHOP_PROFILE.instagramHandle,
+      instagramUrl:
+        typeof d.instagramUrl === 'string' ? d.instagramUrl : DEFAULT_SHOP_PROFILE.instagramUrl,
+      logoImage: typeof d.logoImage === 'string' ? d.logoImage : DEFAULT_SHOP_PROFILE.logoImage,
+      headerBgImage:
+        typeof d.headerBgImage === 'string' ? d.headerBgImage : DEFAULT_SHOP_PROFILE.headerBgImage,
+    };
+  } catch (error) {
+    console.warn('Could not read shopProfile/main, using defaults:', error);
+    return DEFAULT_SHOP_PROFILE;
+  }
+}
+
+export async function saveShopProfile(profile: ShopProfileData): Promise<void> {
+  const path = 'shopProfile/main';
+  try {
+    const cleanPhoneDigits = profile.whatsappNumber.replace(/\D/g, '').slice(0, 15);
+    await setDoc(doc(db, 'shopProfile', 'main'), {
+      brandName: profile.brandName.trim().slice(0, 80),
+      barberName: profile.barberName.trim().slice(0, 60),
+      tagline: profile.tagline.trim().slice(0, 140),
+      welcomeText: profile.welcomeText.trim().slice(0, 200),
+      address: profile.address.trim().slice(0, 200),
+      addressShort: profile.addressShort.trim().slice(0, 140),
+      mapsDirectUrl: profile.mapsDirectUrl.trim().slice(0, 500),
+      whatsappNumber: cleanPhoneDigits,
+      whatsappDisplay: profile.whatsappDisplay.trim().slice(0, 24),
+      instagramHandle: profile.instagramHandle.trim().slice(0, 60),
+      instagramUrl: profile.instagramUrl.trim().slice(0, 500),
+      logoImage: profile.logoImage.trim().slice(0, 500),
+      headerBgImage: profile.headerBgImage.trim().slice(0, 500),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Dynamic Services Catalog ---
+export async function fetchServicesCatalog(): Promise<{
+  items: BarbershopService[];
+  isCustom: boolean;
+}> {
+  try {
+    const q = query(collection(db, 'services'), limit(100));
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return { items: DEFAULT_SERVICES, isCustom: false };
+    }
+    const items: BarbershopService[] = snap.docs
+      .map((d) => {
+        const data = d.data();
+        const cat =
+          data.categoryId === 'adicionais' || data.categoryId === 'tratamentos'
+            ? (data.categoryId as ServiceCategoryId)
+            : 'cortes';
+        const imageUrl =
+          typeof data.imageUrl === 'string'
+            ? data.imageUrl
+            : '/assets/aistudio/foto1_47aa8cee.jpeg';
+        const gallery =
+          Array.isArray(data.galleryImages) && data.galleryImages.length > 0
+            ? data.galleryImages.map(String)
+            : [imageUrl];
+        return {
+          id: d.id,
+          categoryId: cat,
+          name: String(data.name ?? ''),
+          description: String(data.description ?? ''),
+          includedNote: typeof data.includedNote === 'string' ? data.includedNote : undefined,
+          priceReais: Number(data.priceReais ?? 0),
+          durationMin: Number(data.durationMin ?? 30),
+          imageUrl,
+          galleryImages: gallery,
+          featured: Boolean(data.featured),
+          active: data.active !== false,
+          sortOrder: Number(data.sortOrder ?? 99),
+        };
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+    return { items, isCustom: true };
+  } catch (error) {
+    console.warn('Could not fetch dynamic services, falling back to defaults:', error);
+    return { items: DEFAULT_SERVICES, isCustom: false };
+  }
+}
+
+export async function saveServiceItem(service: BarbershopService): Promise<void> {
+  const path = `services/${service.id}`;
+  try {
+    const gallery =
+      service.galleryImages.length > 0 ? service.galleryImages.slice(0, 6) : [service.imageUrl];
+    const payload: Record<string, unknown> = {
+      categoryId: service.categoryId,
+      name: service.name.trim().slice(0, 80),
+      description: service.description.trim().slice(0, 260),
+      priceReais: Math.max(0, Math.min(5000, Number(service.priceReais))),
+      durationMin: Math.max(5, Math.min(360, Math.round(Number(service.durationMin)))),
+      imageUrl: service.imageUrl.trim().slice(0, 500),
+      galleryImages: gallery,
+      featured: Boolean(service.featured),
+      active: service.active !== false,
+      sortOrder: Math.max(0, Math.min(1000, Math.round(Number(service.sortOrder ?? 1)))),
+      updatedAt: serverTimestamp(),
+    };
+    if (service.includedNote && service.includedNote.trim()) {
+      payload.includedNote = service.includedNote.trim().slice(0, 160);
+    }
+    await setDoc(doc(db, 'services', service.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteServiceItem(serviceId: string): Promise<void> {
+  const path = `services/${serviceId}`;
+  try {
+    await deleteDoc(doc(db, 'services', serviceId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function seedDefaultServicesToFirestore(): Promise<void> {
+  const path = 'services';
+  try {
+    const batch = writeBatch(db);
+    for (const s of DEFAULT_SERVICES) {
+      const payload: Record<string, unknown> = {
+        categoryId: s.categoryId,
+        name: s.name,
+        description: s.description,
+        priceReais: s.priceReais,
+        durationMin: s.durationMin,
+        imageUrl: s.imageUrl,
+        galleryImages: s.galleryImages,
+        featured: Boolean(s.featured),
+        active: true,
+        sortOrder: s.sortOrder,
+        updatedAt: serverTimestamp(),
+      };
+      if (s.includedNote) payload.includedNote = s.includedNote;
+      batch.set(doc(db, 'services', s.id), payload);
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Dynamic Monthly Plans ---
+export async function fetchPlansCatalog(): Promise<{
+  items: MonthlyPlan[];
+  isCustom: boolean;
+}> {
+  try {
+    const q = query(collection(db, 'plans'), limit(30));
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return { items: DEFAULT_MONTHLY_PLANS, isCustom: false };
+    }
+    const items: MonthlyPlan[] = snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          name: String(data.name ?? ''),
+          subtitle: String(data.subtitle ?? ''),
+          priceReais: Number(data.priceReais ?? 0),
+          billingCycle: String(data.billingCycle ?? '/mês'),
+          description: String(data.description ?? ''),
+          features: Array.isArray(data.features) ? data.features.map(String) : [],
+          featured: Boolean(data.featured),
+          active: data.active !== false,
+          sortOrder: Number(data.sortOrder ?? 99),
+        };
+      })
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+    return { items, isCustom: true };
+  } catch (error) {
+    console.warn('Could not fetch dynamic plans, falling back to defaults:', error);
+    return { items: DEFAULT_MONTHLY_PLANS, isCustom: false };
+  }
+}
+
+export async function savePlanItem(plan: MonthlyPlan): Promise<void> {
+  const path = `plans/${plan.id}`;
+  try {
+    const cleanFeatures = plan.features
+      .map((f) => f.trim().slice(0, 140))
+      .filter((f) => f.length > 0)
+      .slice(0, 8);
+    await setDoc(doc(db, 'plans', plan.id), {
+      name: plan.name.trim().slice(0, 80),
+      subtitle: plan.subtitle.trim().slice(0, 60),
+      priceReais: Math.max(0, Math.min(5000, Number(plan.priceReais))),
+      billingCycle: plan.billingCycle.trim().slice(0, 20) || '/mês',
+      description: plan.description.trim().slice(0, 240),
+      features: cleanFeatures.length > 0 ? cleanFeatures : ['Corte masculino incluso'],
+      featured: Boolean(plan.featured),
+      active: plan.active !== false,
+      sortOrder: Math.max(0, Math.min(1000, Math.round(Number(plan.sortOrder ?? 1)))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePlanItem(planId: string): Promise<void> {
+  const path = `plans/${planId}`;
+  try {
+    await deleteDoc(doc(db, 'plans', planId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function seedDefaultPlansToFirestore(): Promise<void> {
+  const path = 'plans';
+  try {
+    const batch = writeBatch(db);
+    for (const p of DEFAULT_MONTHLY_PLANS) {
+      batch.set(doc(db, 'plans', p.id), {
+        name: p.name,
+        subtitle: p.subtitle,
+        priceReais: p.priceReais,
+        billingCycle: p.billingCycle,
+        description: p.description,
+        features: p.features,
+        featured: Boolean(p.featured),
+        active: true,
+        sortOrder: p.sortOrder,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Authorized Admin Emails ---
+export async function fetchAuthorizedAdminEmails(): Promise<AdminEmailRecord[]> {
+  const path = 'adminEmails';
+  try {
+    const q = query(collection(db, path), limit(50));
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
       return {
-        id: d.id,
-        date: String(data.date),
-        time: String(data.time),
-        kind: (data.kind === 'blocked' ? 'blocked' : 'booking') as SlotKind,
-        bookingId: typeof data.bookingId === 'string' ? data.bookingId : undefined,
-        reason: typeof data.reason === 'string' ? data.reason : undefined,
+        email: String(data.email ?? d.id).toLowerCase(),
+        name: String(data.name ?? 'Administrador'),
+        role: 'admin',
       };
     });
   } catch (error) {
@@ -163,6 +451,32 @@ export async function fetchSlotsForDate(dateIso: string): Promise<SlotRecord[]> 
   }
 }
 
+export async function addAuthorizedAdminEmail(emailRaw: string, nameRaw: string): Promise<void> {
+  const email = emailRaw.trim().toLowerCase();
+  const path = `adminEmails/${email}`;
+  try {
+    await setDoc(doc(db, 'adminEmails', email), {
+      email,
+      name: nameRaw.trim().slice(0, 80) || 'Barbeiro',
+      role: 'admin',
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function removeAuthorizedAdminEmail(emailRaw: string): Promise<void> {
+  const email = emailRaw.trim().toLowerCase();
+  const path = `adminEmails/${email}`;
+  try {
+    await deleteDoc(doc(db, 'adminEmails', email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// --- Slots & Bookings ---
 export function subscribeSlotsForDate(
   dateIso: string,
   onData: (slots: SlotRecord[]) => void,
@@ -208,6 +522,7 @@ export interface CreateBookingInput {
   date: string;
   startTime: string;
   requiredTimes: string[];
+  barberName: string;
 }
 
 export async function createAtomicBooking(input: CreateBookingInput): Promise<BookingRecord> {
@@ -220,6 +535,7 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
   const cleanPhone = input.customerPhone.trim().slice(0, 20);
   const cleanBirthDate = input.customerBirthDate?.trim().slice(0, 20) || '';
   const cleanNotes = input.notes?.trim().slice(0, 300) || '';
+  const cleanBarber = input.barberName.trim().slice(0, 60) || DEFAULT_SHOP_PROFILE.barberName;
 
   const bookingPayload: Record<string, unknown> = {
     customerName: cleanName,
@@ -232,18 +548,14 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
     startTime: input.startTime,
     primarySlotId,
     slotIds: slotIds.slice(0, 12),
-    barberName: SHOP_INFO.barberName,
+    barberName: cleanBarber,
     status: 'confirmed',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
-  if (cleanBirthDate) {
-    bookingPayload.customerBirthDate = cleanBirthDate;
-  }
-  if (cleanNotes) {
-    bookingPayload.notes = cleanNotes;
-  }
+  if (cleanBirthDate) bookingPayload.customerBirthDate = cleanBirthDate;
+  if (cleanNotes) bookingPayload.notes = cleanNotes;
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'bookings', bookingId), bookingPayload);
@@ -267,6 +579,7 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
       phone: cleanPhone,
       birthDate: cleanBirthDate,
     });
+
     return {
       id: bookingId,
       customerName: cleanName,
@@ -281,7 +594,7 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
       startTime: input.startTime,
       primarySlotId,
       slotIds,
-      barberName: SHOP_INFO.barberName,
+      barberName: cleanBarber,
       status: 'confirmed',
     };
   } catch (error) {
@@ -305,7 +618,8 @@ export function subscribeAdminBookingsForDate(
           id: d.id,
           customerName: String(data.customerName ?? ''),
           customerPhone: String(data.customerPhone ?? ''),
-          customerBirthDate: typeof data.customerBirthDate === 'string' ? data.customerBirthDate : undefined,
+          customerBirthDate:
+            typeof data.customerBirthDate === 'string' ? data.customerBirthDate : undefined,
           notes: typeof data.notes === 'string' ? data.notes : undefined,
           serviceIds: Array.isArray(data.serviceIds) ? data.serviceIds.map(String) : [],
           serviceNames: Array.isArray(data.serviceNames) ? data.serviceNames.map(String) : [],
@@ -315,7 +629,7 @@ export function subscribeAdminBookingsForDate(
           startTime: String(data.startTime ?? ''),
           primarySlotId: String(data.primarySlotId ?? ''),
           slotIds: Array.isArray(data.slotIds) ? data.slotIds.map(String) : [],
-          barberName: String(data.barberName ?? SHOP_INFO.barberName),
+          barberName: String(data.barberName ?? DEFAULT_SHOP_PROFILE.barberName),
           status: (data.status as BookingStatus) || 'confirmed',
           createdAt: data.createdAt as Timestamp | undefined,
           updatedAt: data.updatedAt as Timestamp | undefined,
@@ -334,40 +648,6 @@ export function subscribeAdminBookingsForDate(
   );
 }
 
-export async function fetchRecentAdminBookings(): Promise<BookingRecord[]> {
-  const path = 'bookings';
-  try {
-    const q = query(collection(db, path), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          customerName: String(data.customerName ?? ''),
-          customerPhone: String(data.customerPhone ?? ''),
-          customerBirthDate: typeof data.customerBirthDate === 'string' ? data.customerBirthDate : undefined,
-          notes: typeof data.notes === 'string' ? data.notes : undefined,
-          serviceIds: Array.isArray(data.serviceIds) ? data.serviceIds.map(String) : [],
-          serviceNames: Array.isArray(data.serviceNames) ? data.serviceNames.map(String) : [],
-          totalPriceReais: Number(data.totalPriceReais ?? 0),
-          totalDurationMin: Number(data.totalDurationMin ?? 30),
-          date: String(data.date ?? ''),
-          startTime: String(data.startTime ?? ''),
-          primarySlotId: String(data.primarySlotId ?? ''),
-          slotIds: Array.isArray(data.slotIds) ? data.slotIds.map(String) : [],
-          barberName: String(data.barberName ?? SHOP_INFO.barberName),
-          status: (data.status as BookingStatus) || 'confirmed',
-          createdAt: data.createdAt as Timestamp | undefined,
-          updatedAt: data.updatedAt as Timestamp | undefined,
-        };
-      })
-      .sort((a, b) => `${b.date}_${b.startTime}`.localeCompare(`${a.date}_${a.startTime}`));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
 export async function updateBookingStatus(
   booking: BookingRecord,
   nextStatus: BookingStatus
@@ -379,21 +659,22 @@ export async function updateBookingStatus(
       status: nextStatus,
       updatedAt: serverTimestamp(),
     });
-
-    // If cancelled, release the occupied slots so other clients can book them
     if (nextStatus === 'cancelled') {
       for (const sid of booking.slotIds) {
         batch.delete(doc(db, 'slots', sid));
       }
     }
-
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
-export async function blockTimeSlot(dateIso: string, timeHHMM: string, reason = 'Bloqueado pelo barbeiro'): Promise<void> {
+export async function blockTimeSlot(
+  dateIso: string,
+  timeHHMM: string,
+  reason = 'Bloqueado pelo barbeiro'
+): Promise<void> {
   const slotId = makeSlotId(dateIso, timeHHMM);
   const path = `slots/${slotId}`;
   try {
@@ -418,7 +699,11 @@ export async function unblockTimeSlot(slotId: string): Promise<void> {
   }
 }
 
-export async function blockEntireDay(dateIso: string, times: string[], existingSlotIds: Set<string>): Promise<void> {
+export async function blockEntireDay(
+  dateIso: string,
+  times: string[],
+  existingSlotIds: Set<string>
+): Promise<void> {
   const path = 'slots';
   try {
     const batch = writeBatch(db);
@@ -436,9 +721,7 @@ export async function blockEntireDay(dateIso: string, times: string[], existingS
         count++;
       }
     }
-    if (count > 0) {
-      await batch.commit();
-    }
+    if (count > 0) await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -455,10 +738,74 @@ export async function unblockAllBlockedForDate(slots: SlotRecord[]): Promise<voi
         count++;
       }
     }
-    if (count > 0) {
-      await batch.commit();
-    }
+    if (count > 0) await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+// --- Authenticated Backend API Helpers ---
+async function getAdminBearerHeader(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Usuário não autenticado.');
+  const token = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+/**
+ * Compresses a browser File into a crisp JPEG/WebP (max 900px) and uploads it
+ * via the authenticated admin endpoint, returning the persisted `/uploads/...` URL.
+ */
+export async function uploadAdminPhoto(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      const maxDim = 960;
+      let width = img.naturalWidth;
+      let height = img.naturalHeight;
+      if (width > maxDim || height > maxDim) {
+        const ratio = Math.min(maxDim / width, maxDim / height);
+        width = Math.round(width * ratio);
+        height = Math.round(height * ratio);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Falha ao processar imagem.'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      const compressed = canvas.toDataURL('image/webp', 0.82);
+      resolve(
+        compressed.startsWith('data:image/webp')
+          ? compressed
+          : canvas.toDataURL('image/jpeg', 0.84)
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Não foi possível ler a imagem selecionada.'));
+    };
+    img.src = objectUrl;
+  });
+
+  const headers = await getAdminBearerHeader();
+  const resp = await fetch('/api/admin/upload-image', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ dataUrl }),
+  });
+
+  const json = (await resp.json()) as { url?: string; error?: string };
+  if (!resp.ok || !json.url) {
+    throw new Error(json.error || 'Falha ao enviar foto.');
+  }
+  return json.url;
 }

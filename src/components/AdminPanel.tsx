@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -10,34 +11,51 @@ import {
   AlertCircle,
   ArrowLeft,
   Ban,
+  Bell,
+  BellOff,
   Calendar,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Loader2,
   Lock,
   LogOut,
   MessageCircle,
   Save,
+  Scissors,
   Settings,
   ShieldCheck,
+  Store,
+  Trash2,
   Unlock,
+  UserPlus,
   UserX,
   XCircle,
 } from 'lucide-react';
 import { auth, db, googleProvider } from '../firebase';
-import { formatCurrency, formatDuration, SHOP_INFO } from '../data/catalog';
 import {
+  formatCurrency,
+  formatDuration,
+  isTrustedBootstrappedAdminEmail,
+  TRUSTED_ADMIN_EMAILS,
+  type BarbershopService,
+  type MonthlyPlan,
+  type ShopProfileData,
+} from '../data/catalog';
+import {
+  addAuthorizedAdminEmail,
   blockEntireDay,
   blockTimeSlot,
+  fetchAuthorizedAdminEmails,
+  removeAuthorizedAdminEmail,
   saveShopConfig,
   subscribeAdminBookingsForDate,
   subscribeSlotsForDate,
   unblockAllBlockedForDate,
   unblockTimeSlot,
   updateBookingStatus,
+  type AdminEmailRecord,
   type BookingRecord,
   type BookingStatus,
   type SlotRecord,
@@ -52,14 +70,23 @@ import {
   WEEKDAY_NAMES_SHORT,
   type ShopConfigData,
 } from '../utils/scheduling';
+import { AdminCatalogManager } from './AdminCatalogManager';
 
 interface AdminPanelProps {
+  shopProfile: ShopProfileData;
   shopConfig: ShopConfigData;
+  services: BarbershopService[];
+  servicesIsCustom: boolean;
+  plans: MonthlyPlan[];
+  plansIsCustom: boolean;
+  onProfileUpdated: (next: ShopProfileData) => void;
   onConfigUpdated: (next: ShopConfigData) => void;
+  onServicesUpdated: (next: BarbershopService[], isCustom: boolean) => void;
+  onPlansUpdated: (next: MonthlyPlan[], isCustom: boolean) => void;
   onBackToCatalog: () => void;
 }
 
-type AdminTab = 'agenda' | 'bloqueios' | 'config';
+type AdminTab = 'agenda' | 'bloqueios' | 'catalogo' | 'loja' | 'config';
 
 const STATUS_META: Record<
   BookingStatus,
@@ -87,9 +114,45 @@ const STATUS_META: Record<
   },
 };
 
+function playBookingChime(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const notes = [659.25, 880]; // E5 -> A5 gentle notification chime
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 0.3);
+    });
+  } catch {
+    // Browser autoplay policies may block audio before user gesture
+  }
+}
+
 export function AdminPanel({
+  shopProfile,
   shopConfig,
+  services,
+  servicesIsCustom,
+  plans,
+  plansIsCustom,
+  onProfileUpdated,
   onConfigUpdated,
+  onServicesUpdated,
+  onPlansUpdated,
   onBackToCatalog,
 }: AdminPanelProps) {
   const [authReady, setAuthReady] = useState(false);
@@ -111,48 +174,100 @@ export function AdminPanel({
   const [draftConfig, setDraftConfig] = useState<ShopConfigData>(shopConfig);
   const [savingConfig, setSavingConfig] = useState(false);
 
+  // Authorized Admin Emails state
+  const [adminEmails, setAdminEmails] = useState<AdminEmailRecord[]>([]);
+  const [loadingEmails, setLoadingEmails] = useState(false);
+  const [newAdminName, setNewAdminName] = useState('');
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [savingAdminEmail, setSavingAdminEmail] = useState(false);
+
+  // Track known booking IDs to play a subtle chime only when a new booking arrives live
+  const knownBookingIdsRef = useRef<Set<string> | null>(null);
+  const soundAlertsRef = useRef<boolean>(shopConfig.soundAlerts !== false);
+
   useEffect(() => {
     setDraftConfig(shopConfig);
+    soundAlertsRef.current = shopConfig.soundAlerts !== false;
   }, [shopConfig]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (current) => {
       setUser(current);
-      if (!current) {
+      if (!current || !current.emailVerified) {
         setIsAdminUser(false);
         setAuthReady(true);
         return;
       }
 
-      if (
-        current.emailVerified &&
-        current.email?.toLowerCase() === SHOP_INFO.bootstrappedAdminEmail.toLowerCase()
-      ) {
+      const emailLower = current.email?.toLowerCase() ?? '';
+      if (isTrustedBootstrappedAdminEmail(emailLower)) {
         setIsAdminUser(true);
         setAuthReady(true);
         return;
       }
 
-      try {
-        const snap = await getDoc(doc(db, 'admins', current.uid));
-        setIsAdminUser(snap.exists() && current.emailVerified);
-      } catch {
-        setIsAdminUser(false);
-      } finally {
-        setAuthReady(true);
+      let authorized = false;
+      if (emailLower) {
+        try {
+          const emailSnap = await getDoc(doc(db, 'adminEmails', emailLower));
+          if (emailSnap.exists()) authorized = true;
+        } catch {
+          // Continue checking UID registry
+        }
       }
+
+      if (!authorized) {
+        try {
+          const uidSnap = await getDoc(doc(db, 'admins', current.uid));
+          if (uidSnap.exists()) authorized = true;
+        } catch {
+          authorized = false;
+        }
+      }
+
+      setIsAdminUser(authorized);
+      setAuthReady(true);
     });
     return () => unsub();
   }, []);
+
+  // Load authorized emails when authenticated
+  useEffect(() => {
+    if (!authReady || !isAdminUser) return;
+
+    setLoadingEmails(true);
+    void fetchAuthorizedAdminEmails()
+      .then(setAdminEmails)
+      .catch(() => setAdminEmails([]))
+      .finally(() => setLoadingEmails(false));
+  }, [authReady, isAdminUser]);
 
   // Subscribe to bookings and slots for the selected date when authenticated as admin
   useEffect(() => {
     if (!authReady || !isAdminUser) return;
     setLoadingData(true);
+    knownBookingIdsRef.current = null;
 
     const unsubBookings = subscribeAdminBookingsForDate(
       selectedDate,
       (list) => {
+        if (knownBookingIdsRef.current === null) {
+          knownBookingIdsRef.current = new Set(list.map((b) => b.id));
+        } else {
+          const fresh = list.filter(
+            (b) => !knownBookingIdsRef.current?.has(b.id) && b.status === 'confirmed'
+          );
+          if (fresh.length > 0) {
+            for (const b of fresh) knownBookingIdsRef.current.add(b.id);
+            if (soundAlertsRef.current) {
+              playBookingChime();
+            }
+            const latest = fresh[0];
+            showToast(
+              `Novo agendamento recebido: ${latest.customerName} às ${latest.startTime}!`
+            );
+          }
+        }
         setBookings(list);
         setLoadingData(false);
       },
@@ -175,7 +290,7 @@ export function AdminPanel({
     setFeedbackMsg(msg);
     window.setTimeout(() => {
       setFeedbackMsg((curr) => (curr === msg ? '' : curr));
-    }, 3200);
+    }, 3800);
   };
 
   const handleGoogleSignIn = async () => {
@@ -186,7 +301,9 @@ export function AdminPanel({
     } catch (error) {
       const msg = error instanceof Error ? error.message : '';
       if (!msg.includes('popup-closed-by-user')) {
-        setAuthError('Não foi possível entrar com o Google. Verifique se o popup foi permitido.');
+        setAuthError(
+          'Não foi possível entrar com o Google. Verifique se o popup foi permitido.'
+        );
       }
     } finally {
       setAuthLoading(false);
@@ -306,6 +423,53 @@ export function AdminPanel({
     }
   };
 
+  const handleAddAdminEmail = async () => {
+    const email = newAdminEmail.trim().toLowerCase();
+    const name = newAdminName.trim() || 'Barbeiro';
+    const emailPattern = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+
+    if (!emailPattern.test(email)) {
+      showToast('Informe um e-mail Google válido (ex: maicon@gmail.com).');
+      return;
+    }
+    if (isTrustedBootstrappedAdminEmail(email)) {
+      showToast('Este e-mail já está na lista de administradores confiáveis.');
+      return;
+    }
+
+    setSavingAdminEmail(true);
+    try {
+      await addAuthorizedAdminEmail(email, name);
+      setAdminEmails((prev) => {
+        const filtered = prev.filter((item) => item.email !== email);
+        return [...filtered, { email, name, role: 'admin' }];
+      });
+      setNewAdminEmail('');
+      setNewAdminName('');
+      showToast(`Acesso autorizado para ${email}.`);
+    } catch {
+      showToast('Não foi possível autorizar este e-mail.');
+    } finally {
+      setSavingAdminEmail(false);
+    }
+  };
+
+  const handleRemoveAdminEmail = async (email: string) => {
+    if (isTrustedBootstrappedAdminEmail(email)) return;
+    setSavingAdminEmail(true);
+    try {
+      await removeAuthorizedAdminEmail(email);
+      setAdminEmails((prev) => prev.filter((item) => item.email !== email));
+      showToast(`Permissão removida para ${email}.`);
+    } catch {
+      showToast('Erro ao remover permissão deste e-mail.');
+    } finally {
+      setSavingAdminEmail(false);
+    }
+  };
+
+  const showDateControls = activeTab === 'agenda' || activeTab === 'bloqueios';
+
   return (
     <div className="min-h-screen bg-[#F4F5F7]">
       {/* Top Admin Header */}
@@ -325,20 +489,18 @@ export function AdminPanel({
               <h1 className="font-display text-sm sm:text-base font-bold truncate">
                 Painel do Barbeiro
               </h1>
-              <p className="text-xs text-white/70 truncate">
-                {SHOP_INFO.brandName}
-              </p>
+              <p className="text-xs text-white/70 truncate">{shopProfile.brandName}</p>
             </div>
           </div>
 
           {user && (
             <div className="flex items-center gap-3 shrink-0">
-              <span className="hidden md:inline text-xs text-white/75 truncate max-w-[200px]">
+              <span className="hidden md:inline text-xs text-white/75 truncate max-w-[220px]">
                 {user.email}
               </span>
               <button
                 type="button"
-                onClick={handleSignOut}
+                onClick={() => void handleSignOut()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -359,8 +521,8 @@ export function AdminPanel({
           <div className="max-w-md mx-auto mt-10 bg-white rounded-2xl border border-[#E5E7EB] p-6 sm:p-8 text-center shadow-2xs space-y-5">
             <div className="w-16 h-16 rounded-full bg-white border border-[#E5E7EB] p-1 mx-auto overflow-hidden">
               <img
-                src={SHOP_INFO.logoImage}
-                alt="Barbearia Maicon Douglas"
+                src={shopProfile.logoImage}
+                alt={shopProfile.brandName}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain rounded-full"
               />
@@ -371,7 +533,7 @@ export function AdminPanel({
                 Acesso do Barbeiro
               </h2>
               <p className="mt-1.5 text-sm text-[#52525B] leading-relaxed">
-                Entre com a conta Google autorizada para gerenciar agendamentos, bloquear horários e ajustar o funcionamento.
+                Entre com a conta Google autorizada para gerenciar agendamentos, cortes, fotos, planos e horários.
               </p>
             </div>
 
@@ -385,7 +547,7 @@ export function AdminPanel({
             <button
               type="button"
               disabled={authLoading}
-              onClick={handleGoogleSignIn}
+              onClick={() => void handleGoogleSignIn()}
               className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#27272A] disabled:opacity-60 transition-colors cursor-pointer"
             >
               {authLoading ? (
@@ -410,12 +572,15 @@ export function AdminPanel({
               Conta sem permissão administrativa
             </h2>
             <p className="text-sm text-[#52525B]">
-              Você entrou como <span className="font-semibold text-[#111215]">{user.email}</span>, mas esta conta não está cadastrada como administradora da Barbearia Maicon Douglas.
+              Você entrou como{' '}
+              <span className="font-semibold text-[#111215]">{user.email}</span>, mas esta
+              conta não está autorizada a editar a {shopProfile.brandName}. Peça ao
+              proprietário para autorizar seu e-mail na aba Configurações.
             </p>
             <div className="flex gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={handleSignOut}
+                onClick={() => void handleSignOut()}
                 className="flex-1 min-h-[44px] rounded-xl bg-[#111215] text-white text-sm font-semibold hover:bg-[#27272A] cursor-pointer"
               >
                 Trocar conta
@@ -431,52 +596,72 @@ export function AdminPanel({
           </div>
         ) : (
           <div className="space-y-6">
-            {/* Feedback Banner */}
-            {feedbackMsg && (
-              <div className="rounded-xl bg-[#111215] text-white px-4 py-3 text-sm font-medium flex items-center gap-2 shadow-md">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>{feedbackMsg}</span>
-              </div>
-            )}
+            {/* Feedback Toast Banner */}
+            <AnimatePresence>
+              {feedbackMsg && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  className="rounded-xl bg-[#111215] text-white px-4 py-3 text-sm font-medium flex items-center gap-2 shadow-md"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{feedbackMsg}</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-            {/* Navigation Tabs + Date Controls */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div
-                role="tablist"
-                aria-label="Seções do painel"
-                className="inline-flex items-center gap-1 p-1 bg-white rounded-xl border border-[#E5E7EB] self-start"
-              >
-                {(
-                  [
-                    { id: 'agenda', label: 'Agenda do Dia', icon: Calendar },
-                    { id: 'bloqueios', label: 'Bloquear Horários', icon: Ban },
-                    { id: 'config', label: 'Configurações', icon: Settings },
-                  ] as const
-                ).map((tab) => {
-                  const Icon = tab.icon;
-                  const active = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#111215] text-white'
-                          : 'text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7]'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" aria-hidden="true" />
-                      {tab.label}
-                    </button>
-                  );
-                })}
+            {/* Navigation Tabs + Optional Date Controls */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="overflow-x-auto pb-1 -mx-1 px-1">
+                <div
+                  role="tablist"
+                  aria-label="Seções do painel"
+                  className="inline-flex items-center gap-1 p-1 bg-white rounded-xl border border-[#E5E7EB]"
+                >
+                  {(
+                    [
+                      { id: 'agenda', label: 'Agenda', icon: Calendar },
+                      { id: 'bloqueios', label: 'Bloqueios', icon: Ban },
+                      { id: 'catalogo', label: 'Serviços & Planos', icon: Scissors },
+                      { id: 'loja', label: 'Dados da Loja', icon: Store },
+                      { id: 'config', label: 'Configurações', icon: Settings },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setActiveTab(tab.id)}
+                        className={`relative px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                          active
+                            ? 'text-white'
+                            : 'text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7]'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="admin-active-tab"
+                            transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                            className="absolute inset-0 rounded-lg bg-[#111215]"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <Icon className="w-4 h-4 relative z-10" aria-hidden="true" />
+                        <span className="relative z-10">{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              {activeTab !== 'config' && (
-                <div className="flex items-center gap-2 bg-white rounded-xl border border-[#E5E7EB] p-1.5 self-start md:self-auto">
+              {showDateControls && (
+                <div className="flex items-center gap-2 bg-white rounded-xl border border-[#E5E7EB] p-1.5 self-start lg:self-auto shrink-0">
                   <button
                     type="button"
                     onClick={() => shiftDate(-1)}
@@ -514,7 +699,7 @@ export function AdminPanel({
             </div>
 
             {/* KPI Row (Agenda & Bloqueios) */}
-            {activeTab !== 'config' && (
+            {showDateControls && (
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
                 <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4">
                   <p className="text-xs text-[#71717A]">Agendamentos ativos</p>
@@ -543,6 +728,14 @@ export function AdminPanel({
               </div>
             )}
 
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+              >
             {/* ==================== TAB 1: AGENDA DO DIA ==================== */}
             {activeTab === 'agenda' && (
               <section className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden">
@@ -555,6 +748,19 @@ export function AdminPanel({
                       Atualização em tempo real conforme clientes agendam pelo link
                     </p>
                   </div>
+                  <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-[#71717A]">
+                    {shopConfig.soundAlerts !== false ? (
+                      <>
+                        <Bell className="w-3.5 h-3.5 text-[#16A34A]" />
+                        Alerta sonoro ligado
+                      </>
+                    ) : (
+                      <>
+                        <BellOff className="w-3.5 h-3.5 text-[#A1A1AA]" />
+                        Alerta sonoro desligado
+                      </>
+                    )}
+                  </span>
                 </div>
 
                 {loadingData ? (
@@ -633,7 +839,8 @@ export function AdminPanel({
                                 b.customerName,
                                 b.date,
                                 b.startTime,
-                                b.serviceNames
+                                b.serviceNames,
+                                shopProfile
                               )}
                               target="_blank"
                               rel="noopener noreferrer"
@@ -647,7 +854,7 @@ export function AdminPanel({
                               <button
                                 type="button"
                                 disabled={busy}
-                                onClick={() => handleStatusChange(b, 'completed')}
+                                onClick={() => void handleStatusChange(b, 'completed')}
                                 className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#111215] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#27272A] disabled:opacity-50 transition-colors cursor-pointer"
                               >
                                 <Check className="w-3.5 h-3.5" />
@@ -659,7 +866,7 @@ export function AdminPanel({
                               <button
                                 type="button"
                                 disabled={busy}
-                                onClick={() => handleStatusChange(b, 'no_show')}
+                                onClick={() => void handleStatusChange(b, 'no_show')}
                                 className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E5E7EB] text-[#52525B] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] disabled:opacity-50 transition-colors cursor-pointer"
                               >
                                 <UserX className="w-3.5 h-3.5" />
@@ -671,7 +878,7 @@ export function AdminPanel({
                               <button
                                 type="button"
                                 disabled={busy}
-                                onClick={() => handleStatusChange(b, 'cancelled')}
+                                onClick={() => void handleStatusChange(b, 'cancelled')}
                                 className="min-h-[38px] px-3 py-1.5 rounded-xl border border-red-200 text-red-700 bg-red-50 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-100 disabled:opacity-50 transition-colors cursor-pointer"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
@@ -704,7 +911,7 @@ export function AdminPanel({
                     <button
                       type="button"
                       disabled={actionBusyId !== null}
-                      onClick={handleBlockWholeDay}
+                      onClick={() => void handleBlockWholeDay()}
                       className="min-h-[38px] px-3.5 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                     >
                       <Lock className="w-3.5 h-3.5" />
@@ -713,7 +920,7 @@ export function AdminPanel({
                     <button
                       type="button"
                       disabled={actionBusyId !== null}
-                      onClick={handleUnblockWholeDay}
+                      onClick={() => void handleUnblockWholeDay()}
                       className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#E5E7EB] text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] disabled:opacity-50 cursor-pointer"
                     >
                       <Unlock className="w-3.5 h-3.5" />
@@ -752,7 +959,7 @@ export function AdminPanel({
                         key={timeStr}
                         type="button"
                         disabled={isBooked || busy}
-                        onClick={() => handleToggleSlotBlock(timeStr)}
+                        onClick={() => void handleToggleSlotBlock(timeStr)}
                         className={`min-h-[58px] p-2 rounded-xl border text-center flex flex-col items-center justify-center transition-all ${
                           isBooked
                             ? 'bg-blue-50 border-blue-200 text-blue-800 cursor-not-allowed'
@@ -774,151 +981,355 @@ export function AdminPanel({
               </section>
             )}
 
-            {/* ==================== TAB 3: CONFIGURAÇÕES ==================== */}
-            {activeTab === 'config' && (
-              <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 max-w-2xl space-y-6">
-                <div>
-                  <h2 className="font-display text-lg font-bold text-[#111215]">
-                    Horários e Dias de Funcionamento
-                  </h2>
-                  <p className="text-xs text-[#71717A] mt-0.5">
-                    As alterações refletem imediatamente no calendário de agendamento dos clientes.
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <p className="text-sm font-semibold text-[#111215]">
-                    Dias abertos na semana
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {WEEKDAY_NAMES_SHORT.map((label, dayIndex) => {
-                      const enabled = draftConfig.openDays.includes(dayIndex);
-                      return (
-                        <button
-                          key={label}
-                          type="button"
-                          onClick={() => {
-                            setDraftConfig((prev) => {
-                              const nextDays = enabled
-                                ? prev.openDays.filter((d) => d !== dayIndex)
-                                : [...prev.openDays, dayIndex].sort((a, b) => a - b);
-                              return { ...prev, openDays: nextDays };
-                            });
-                          }}
-                          className={`min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
-                            enabled
-                              ? 'bg-[#111215] text-white border-[#111215]'
-                              : 'bg-white text-[#71717A] border-[#E5E7EB] hover:text-[#111215]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div>
-                    <label
-                      htmlFor="cfg-open"
-                      className="block text-sm font-semibold text-[#111215] mb-1.5"
-                    >
-                      Abertura
-                    </label>
-                    <input
-                      id="cfg-open"
-                      type="time"
-                      value={draftConfig.openHour}
-                      onChange={(e) =>
-                        setDraftConfig((p) => ({ ...p, openHour: e.target.value }))
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm text-[#111215]"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="cfg-close"
-                      className="block text-sm font-semibold text-[#111215] mb-1.5"
-                    >
-                      Fechamento
-                    </label>
-                    <input
-                      id="cfg-close"
-                      type="time"
-                      value={draftConfig.closeHour}
-                      onChange={(e) =>
-                        setDraftConfig((p) => ({ ...p, closeHour: e.target.value }))
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm text-[#111215]"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="cfg-interval"
-                      className="block text-sm font-semibold text-[#111215] mb-1.5"
-                    >
-                      Intervalo dos horários
-                    </label>
-                    <select
-                      id="cfg-interval"
-                      value={draftConfig.slotIntervalMin}
-                      onChange={(e) =>
-                        setDraftConfig((p) => ({
-                          ...p,
-                          slotIntervalMin: Number(e.target.value),
-                        }))
-                      }
-                      className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] bg-white"
-                    >
-                      <option value={15}>A cada 15 min</option>
-                      <option value={30}>A cada 30 min</option>
-                      <option value={45}>A cada 45 min</option>
-                      <option value={60}>A cada 60 min</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="cfg-notice"
-                    className="block text-sm font-semibold text-[#111215] mb-1.5"
-                  >
-                    Aviso no topo da vitrine <span className="font-normal text-[#71717A]">(opcional)</span>
-                  </label>
-                  <input
-                    id="cfg-notice"
-                    type="text"
-                    maxLength={200}
-                    placeholder="Ex: Feriado sexta-feira: atendimento especial das 09h às 15h"
-                    value={draftConfig.notice ?? ''}
-                    onChange={(e) =>
-                      setDraftConfig((p) => ({ ...p, notice: e.target.value }))
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215]"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  disabled={savingConfig}
-                  onClick={handleSaveConfig}
-                  className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center gap-2 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
-                >
-                  {savingConfig ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Salvando...
-                    </>
-                  ) : (
-                    <>
-                      <Save className="w-4 h-4" />
-                      Salvar configurações
-                    </>
-                  )}
-                </button>
-              </section>
+            {/* ==================== TAB 3: SERVIÇOS & PLANOS ==================== */}
+            {activeTab === 'catalogo' && (
+              <AdminCatalogManager
+                mode="catalog"
+                services={services}
+                servicesIsCustom={servicesIsCustom}
+                plans={plans}
+                plansIsCustom={plansIsCustom}
+                shopProfile={shopProfile}
+                onServicesChanged={onServicesUpdated}
+                onPlansChanged={onPlansUpdated}
+                onProfileChanged={onProfileUpdated}
+                onNotify={showToast}
+              />
             )}
+
+            {/* ==================== TAB 4: DADOS E FOTOS DA LOJA ==================== */}
+            {activeTab === 'loja' && (
+              <AdminCatalogManager
+                mode="profile"
+                services={services}
+                servicesIsCustom={servicesIsCustom}
+                plans={plans}
+                plansIsCustom={plansIsCustom}
+                shopProfile={shopProfile}
+                onServicesChanged={onServicesUpdated}
+                onPlansChanged={onPlansUpdated}
+                onProfileChanged={onProfileUpdated}
+                onNotify={showToast}
+              />
+            )}
+
+            {/* ==================== TAB 5: CONFIGURAÇÕES ==================== */}
+            {activeTab === 'config' && (
+              <div className="space-y-6 max-w-3xl">
+                {/* 1. Horários & Alerta Sonoro */}
+                <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-6">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#111215]">
+                      Horários e Dias de Funcionamento
+                    </h2>
+                    <p className="text-xs text-[#71717A] mt-0.5">
+                      As alterações refletem imediatamente no calendário de agendamento dos clientes.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-sm font-semibold text-[#111215]">
+                      Dias abertos na semana
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {WEEKDAY_NAMES_SHORT.map((label, dayIndex) => {
+                        const enabled = draftConfig.openDays.includes(dayIndex);
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() => {
+                              setDraftConfig((prev) => {
+                                const nextDays = enabled
+                                  ? prev.openDays.filter((d) => d !== dayIndex)
+                                  : [...prev.openDays, dayIndex].sort((a, b) => a - b);
+                                return { ...prev, openDays: nextDays };
+                              });
+                            }}
+                            className={`min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold border transition-colors cursor-pointer ${
+                              enabled
+                                ? 'bg-[#111215] text-white border-[#111215]'
+                                : 'bg-white text-[#71717A] border-[#E5E7EB] hover:text-[#111215]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label
+                        htmlFor="cfg-open"
+                        className="block text-sm font-semibold text-[#111215] mb-1.5"
+                      >
+                        Abertura
+                      </label>
+                      <input
+                        id="cfg-open"
+                        type="time"
+                        value={draftConfig.openHour}
+                        onChange={(e) =>
+                          setDraftConfig((p) => ({ ...p, openHour: e.target.value }))
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm text-[#111215]"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="cfg-close"
+                        className="block text-sm font-semibold text-[#111215] mb-1.5"
+                      >
+                        Fechamento
+                      </label>
+                      <input
+                        id="cfg-close"
+                        type="time"
+                        value={draftConfig.closeHour}
+                        onChange={(e) =>
+                          setDraftConfig((p) => ({ ...p, closeHour: e.target.value }))
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm text-[#111215]"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="cfg-interval"
+                        className="block text-sm font-semibold text-[#111215] mb-1.5"
+                      >
+                        Intervalo dos horários
+                      </label>
+                      <select
+                        id="cfg-interval"
+                        value={draftConfig.slotIntervalMin}
+                        onChange={(e) =>
+                          setDraftConfig((p) => ({
+                            ...p,
+                            slotIntervalMin: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] bg-white"
+                      >
+                        <option value={15}>A cada 15 min</option>
+                        <option value={30}>A cada 30 min</option>
+                        <option value={45}>A cada 45 min</option>
+                        <option value={60}>A cada 60 min</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="cfg-notice"
+                      className="block text-sm font-semibold text-[#111215] mb-1.5"
+                    >
+                      Aviso no topo da vitrine{' '}
+                      <span className="font-normal text-[#71717A]">(opcional)</span>
+                    </label>
+                    <input
+                      id="cfg-notice"
+                      type="text"
+                      maxLength={200}
+                      placeholder="Ex: Feriado sexta-feira: atendimento especial das 09h às 15h"
+                      value={draftConfig.notice ?? ''}
+                      onChange={(e) =>
+                        setDraftConfig((p) => ({ ...p, notice: e.target.value }))
+                      }
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215]"
+                    />
+                  </div>
+
+                  <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] cursor-pointer">
+                    <div>
+                      <p className="text-sm font-semibold text-[#111215]">
+                        Alerta sonoro ao chegar novo agendamento
+                      </p>
+                      <p className="text-xs text-[#71717A]">
+                        Toca um aviso discreto quando o painel estiver aberto e um cliente confirmar horário.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.soundAlerts !== false}
+                      onChange={(e) =>
+                        setDraftConfig((p) => ({ ...p, soundAlerts: e.target.checked }))
+                      }
+                      className="w-5 h-5 rounded accent-[#111215] shrink-0"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={savingConfig}
+                    onClick={() => void handleSaveConfig()}
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center gap-2 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
+                  >
+                    {savingConfig ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Salvando...
+                      </>
+                    ) : (
+                      <>
+                        <Save className="w-4 h-4" />
+                        Salvar configurações
+                      </>
+                    )}
+                  </button>
+                </section>
+
+                {/* 2. WhatsApp Direto (Sem APIs pagas) */}
+                <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <MessageCircle className="w-5 h-5 text-[#16A34A]" />
+                      <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                        Formulário Direto no WhatsApp
+                      </h2>
+                    </div>
+                    <p className="text-xs text-[#52525B] leading-relaxed">
+                      Todo agendamento feito na vitrine envia o formulário pronto diretamente para o WhatsApp{' '}
+                      <span className="font-mono font-semibold text-[#111215]">
+                        {shopProfile.whatsappDisplay}
+                      </span>{' '}
+                      — 100% gratuito, sem precisar de APIs pagas.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('loja')}
+                    className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] whitespace-nowrap self-start sm:self-center cursor-pointer"
+                  >
+                    Alterar número
+                  </button>
+                </section>
+
+                {/* 3. Administradores Autorizados */}
+                <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="w-5 h-5 text-[#111215]" />
+                      <h2 className="font-display text-lg font-bold text-[#111215]">
+                        Contas Google Autorizadas
+                      </h2>
+                    </div>
+                    <p className="text-xs text-[#71717A] mt-1">
+                      Adicione o e-mail Google do Maicon Douglas ou de outro barbeiro de confiança para liberar o acesso ao painel. Qualquer outra conta continua bloqueada no banco de dados.
+                    </p>
+                  </div>
+
+                  {/* List of authorized accounts */}
+                  <div className="divide-y divide-[#F0F1F3] border border-[#E5E7EB] rounded-xl overflow-hidden">
+                    {TRUSTED_ADMIN_EMAILS.map((trusted) => (
+                      <div
+                        key={trusted.email}
+                        className="px-4 py-3 bg-[#FAFAFB] flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#111215] truncate">
+                            {trusted.name}
+                          </p>
+                          <p className="text-xs font-mono text-[#52525B] truncate">
+                            {trusted.email}
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-[#111215] text-white shrink-0">
+                          Confiável
+                        </span>
+                      </div>
+                    ))}
+
+                    {loadingEmails ? (
+                      <div className="px-4 py-4 text-xs text-[#71717A]">
+                        Carregando lista...
+                      </div>
+                    ) : (
+                      adminEmails
+                        .filter((item) => !isTrustedBootstrappedAdminEmail(item.email))
+                        .map((item) => (
+                          <div
+                            key={item.email}
+                            className="px-4 py-3 bg-white flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-[#111215] truncate">
+                                {item.name}
+                              </p>
+                              <p className="text-xs font-mono text-[#52525B] truncate">
+                                {item.email}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={savingAdminEmail}
+                              onClick={() => void handleRemoveAdminEmail(item.email)}
+                              aria-label={`Remover acesso de ${item.email}`}
+                              className="min-h-[36px] px-2.5 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remover
+                            </button>
+                          </div>
+                        ))
+                    )}
+                  </div>
+
+                  {/* Add new authorized email form */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end pt-1">
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor="new-admin-name"
+                        className="block text-xs font-semibold text-[#111215] mb-1"
+                      >
+                        Nome
+                      </label>
+                      <input
+                        id="new-admin-name"
+                        type="text"
+                        maxLength={80}
+                        placeholder="Ex: Maicon Douglas"
+                        value={newAdminName}
+                        onChange={(e) => setNewAdminName(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="new-admin-email"
+                        className="block text-xs font-semibold text-[#111215] mb-1"
+                      >
+                        E-mail Google
+                      </label>
+                      <input
+                        id="new-admin-email"
+                        type="email"
+                        maxLength={120}
+                        placeholder="maicon@gmail.com"
+                        value={newAdminEmail}
+                        onChange={(e) => setNewAdminEmail(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="button"
+                        disabled={savingAdminEmail}
+                        onClick={() => void handleAddAdminEmail()}
+                        className="w-full min-h-[42px] px-3.5 py-2.5 rounded-xl bg-[#111215] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        Autorizar
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            )}
+              </motion.div>
+            </AnimatePresence>
           </div>
         )}
       </main>

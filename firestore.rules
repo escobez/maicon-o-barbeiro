@@ -16,6 +16,17 @@ service cloud.firestore {
       return id is string && id.size() == 16 && id.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}$');
     }
 
+    function isValidEmailId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 120 && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isSafeUrl(url) {
+      return url is string && url.size() >= 1 && url.size() <= 500 && (
+        url.matches('^https://.*') ||
+        url.matches('^/(assets|uploads)/[a-zA-Z0-9_./\\-]+$')
+      );
+    }
+
     function slotIdMatchesDateTime(slotId, dateStr, timeStr) {
       return slotId[0:10] == dateStr &&
         slotId[11:13] == timeStr[0:2] &&
@@ -40,7 +51,8 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'chrisawsamz2026@gmail.com' ||
+        request.auth.token.email.lower() in ['chrisawsamz2026@gmail.com', 'maiconfilhosamor@gmail.com'] ||
+        exists(/databases/$(database)/documents/adminEmails/$(request.auth.token.email.lower())) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -94,14 +106,97 @@ service cloud.firestore {
 
     function isValidShopConfig(data) {
       return data.keys().hasAll(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'updatedAt']) &&
-        data.keys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'updatedAt']) &&
+        data.keys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'soundAlerts', 'updatedAt']) &&
         data.openDays is list && data.openDays.size() >= 1 && data.openDays.size() <= 7 &&
         data.openDays[0] is int && data.openDays[0] >= 0 && data.openDays[0] <= 6 &&
         data.openHour is string && data.openHour.size() == 5 && data.openHour.matches('^[0-9]{2}:[0-9]{2}$') &&
         data.closeHour is string && data.closeHour.size() == 5 && data.closeHour.matches('^[0-9]{2}:[0-9]{2}$') &&
         data.slotIntervalMin is int && data.slotIntervalMin in [15, 30, 45, 60] &&
         (!('notice' in data) || (data.notice is string && data.notice.size() <= 200)) &&
+        (!('soundAlerts' in data) || data.soundAlerts is bool) &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidShopProfile(data) {
+      return data.keys().hasAll([
+          'brandName', 'barberName', 'welcomeText', 'address', 'addressShort',
+          'mapsDirectUrl', 'whatsappNumber', 'whatsappDisplay', 'logoImage', 'headerBgImage', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'brandName', 'barberName', 'tagline', 'welcomeText', 'address', 'addressShort',
+          'mapsDirectUrl', 'whatsappNumber', 'whatsappDisplay', 'instagramHandle',
+          'instagramUrl', 'logoImage', 'headerBgImage', 'updatedAt'
+        ]) &&
+        data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 80 &&
+        data.barberName is string && data.barberName.size() >= 2 && data.barberName.size() <= 60 &&
+        (!('tagline' in data) || (data.tagline is string && data.tagline.size() <= 140)) &&
+        data.welcomeText is string && data.welcomeText.size() >= 2 && data.welcomeText.size() <= 200 &&
+        data.address is string && data.address.size() >= 5 && data.address.size() <= 200 &&
+        data.addressShort is string && data.addressShort.size() >= 5 && data.addressShort.size() <= 140 &&
+        isSafeUrl(data.mapsDirectUrl) &&
+        data.whatsappNumber is string && data.whatsappNumber.size() >= 10 && data.whatsappNumber.size() <= 15 &&
+        data.whatsappNumber.matches('^[0-9]{10,15}$') &&
+        data.whatsappDisplay is string && data.whatsappDisplay.size() >= 10 && data.whatsappDisplay.size() <= 24 &&
+        (!('instagramHandle' in data) || (data.instagramHandle is string && data.instagramHandle.size() <= 60)) &&
+        (!('instagramUrl' in data) || data.instagramUrl == '' || isSafeUrl(data.instagramUrl)) &&
+        isSafeUrl(data.logoImage) &&
+        isSafeUrl(data.headerBgImage) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidServiceItem(data) {
+      return data.keys().hasAll([
+          'categoryId', 'name', 'description', 'priceReais', 'durationMin',
+          'imageUrl', 'galleryImages', 'active', 'sortOrder', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'categoryId', 'name', 'description', 'includedNote', 'priceReais', 'durationMin',
+          'imageUrl', 'galleryImages', 'featured', 'active', 'sortOrder', 'updatedAt'
+        ]) &&
+        data.categoryId is string && data.categoryId in ['cortes', 'adicionais', 'tratamentos'] &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 260 &&
+        (!('includedNote' in data) || (data.includedNote is string && data.includedNote.size() <= 160)) &&
+        data.priceReais is number && data.priceReais >= 0 && data.priceReais <= 5000 &&
+        data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 360 &&
+        isSafeUrl(data.imageUrl) &&
+        data.galleryImages is list && data.galleryImages.size() >= 1 && data.galleryImages.size() <= 6 &&
+        isSafeUrl(data.galleryImages[0]) &&
+        (!('featured' in data) || data.featured is bool) &&
+        data.active is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMonthlyPlan(data) {
+      return data.keys().hasAll([
+          'name', 'subtitle', 'priceReais', 'billingCycle', 'description',
+          'features', 'active', 'sortOrder', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'subtitle', 'priceReais', 'billingCycle', 'description',
+          'features', 'featured', 'active', 'sortOrder', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 60 &&
+        data.priceReais is number && data.priceReais >= 0 && data.priceReais <= 5000 &&
+        data.billingCycle is string && data.billingCycle.size() >= 1 && data.billingCycle.size() <= 20 &&
+        data.description is string && data.description.size() >= 2 && data.description.size() <= 240 &&
+        data.features is list && data.features.size() >= 1 && data.features.size() <= 8 &&
+        data.features[0] is string && data.features[0].size() >= 1 && data.features[0].size() <= 140 &&
+        (!('featured' in data) || data.featured is bool) &&
+        data.active is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminEmail(data) {
+      return data.keys().hasAll(['email', 'name', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'name', 'role', 'createdAt']) &&
+        isValidEmailId(data.email) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.role is string && data.role == 'admin' &&
+        data.createdAt is timestamp;
     }
 
     function isValidAdminUser(data) {
@@ -175,11 +270,82 @@ service cloud.firestore {
         configId == 'main' &&
         isValidShopConfig(incoming()) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'soundAlerts', 'updatedAt']);
       allow delete: if false;
     }
 
-    // 4. Barber Admin Registry
+    // 4. Editable barbershop branding & contact info
+    match /shopProfile/{profileId} {
+      allow get: if profileId == 'main';
+      allow list: if false;
+      allow create: if isAdmin() &&
+        profileId == 'main' &&
+        isValidShopProfile(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        profileId == 'main' &&
+        isValidShopProfile(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'brandName', 'barberName', 'tagline', 'welcomeText', 'address', 'addressShort',
+          'mapsDirectUrl', 'whatsappNumber', 'whatsappDisplay', 'instagramHandle',
+          'instagramUrl', 'logoImage', 'headerBgImage', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 5. Editable services catalog
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if resource.data.name is string && resource.data.name.size() >= 1;
+      allow create: if isAdmin() &&
+        isValidId(serviceId) &&
+        isValidServiceItem(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(serviceId) &&
+        isValidServiceItem(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'categoryId', 'name', 'description', 'includedNote', 'priceReais', 'durationMin',
+          'imageUrl', 'galleryImages', 'featured', 'active', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(serviceId);
+    }
+
+    // 6. Editable monthly subscription plans
+    match /plans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if resource.data.name is string && resource.data.name.size() >= 1;
+      allow create: if isAdmin() &&
+        isValidId(planId) &&
+        isValidMonthlyPlan(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(planId) &&
+        isValidMonthlyPlan(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'subtitle', 'priceReais', 'billingCycle', 'description',
+          'features', 'featured', 'active', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(planId);
+    }
+
+    // 7. Email-keyed authorized barber admins
+    match /adminEmails/{emailId} {
+      allow get: if isVerified() && isValidEmailId(emailId) && (request.auth.token.email.lower() == emailId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidEmailId(emailId) &&
+        isValidAdminEmail(incoming()) &&
+        incoming().email == emailId &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidEmailId(emailId) && !(emailId in ['chrisawsamz2026@gmail.com', 'maiconfilhosamor@gmail.com']);
+    }
+
+    // 8. Legacy UID-keyed admin registry
     match /admins/{uid} {
       allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();

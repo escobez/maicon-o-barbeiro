@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Calendar,
   Check,
@@ -10,7 +11,6 @@ import {
   MessageCircle,
   Plus,
   Scissors,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Wind,
@@ -19,12 +19,11 @@ import {
   formatCurrency,
   formatCurrencyCompact,
   formatDuration,
-  MONTHLY_PLANS,
   SERVICE_CATEGORIES,
-  SERVICES,
-  SHOP_INFO,
   type BarbershopService,
+  type MonthlyPlan,
   type ServiceCategoryId,
+  type ShopProfileData,
 } from '../data/catalog';
 import {
   buildPlanWhatsAppUrl,
@@ -36,7 +35,10 @@ import { ServiceDetailModal } from './ServiceDetailModal';
 import { ServiceImage } from './ServiceImage';
 
 interface CatalogViewProps {
+  shopProfile: ShopProfileData;
   shopConfig: ShopConfigData;
+  services: BarbershopService[];
+  plans: MonthlyPlan[];
   selectedServiceIds: string[];
   onToggleService: (serviceId: string) => void;
   onStartBooking: (preselectId?: string) => void;
@@ -46,7 +48,10 @@ interface CatalogViewProps {
 type FilterTab = 'todos' | ServiceCategoryId | 'planos';
 
 export function CatalogView({
+  shopProfile,
   shopConfig,
+  services,
+  plans,
   selectedServiceIds,
   onToggleService,
   onStartBooking,
@@ -57,9 +62,19 @@ export function CatalogView({
 
   const liveStatus = useMemo(() => getLiveOpenStatus(shopConfig), [shopConfig]);
 
+  const activeServices = useMemo(
+    () => services.filter((s) => s.active !== false),
+    [services]
+  );
+
+  const activePlans = useMemo(
+    () => plans.filter((p) => p.active !== false),
+    [plans]
+  );
+
   const selectedServices = useMemo(
-    () => SERVICES.filter((s) => selectedServiceIds.includes(s.id)),
-    [selectedServiceIds]
+    () => activeServices.filter((s) => selectedServiceIds.includes(s.id)),
+    [activeServices, selectedServiceIds]
   );
 
   const totalPrice = useMemo(
@@ -88,11 +103,15 @@ export function CatalogView({
 
   const visibleCategories = useMemo(() => {
     if (activeFilter === 'planos') return [];
-    if (activeFilter === 'todos') return SERVICE_CATEGORIES;
-    return SERVICE_CATEGORIES.filter((c) => c.id === activeFilter);
-  }, [activeFilter]);
+    const base =
+      activeFilter === 'todos'
+        ? SERVICE_CATEGORIES
+        : SERVICE_CATEGORIES.filter((c) => c.id === activeFilter);
+    return base.filter((c) => activeServices.some((s) => s.categoryId === c.id));
+  }, [activeFilter, activeServices]);
 
-  const showPlans = activeFilter === 'todos' || activeFilter === 'planos';
+  const showPlans =
+    activePlans.length > 0 && (activeFilter === 'todos' || activeFilter === 'planos');
 
   const getCategoryIcon = (catId: ServiceCategoryId) => {
     switch (catId) {
@@ -105,14 +124,16 @@ export function CatalogView({
     }
   };
 
+  const whatsappDirectHref = `https://wa.me/${shopProfile.whatsappNumber.replace(/\D/g, '')}`;
+
   return (
     <div className="min-h-screen bg-[#F4F5F7] pb-28 lg:pb-14">
-      {/* Dark Atmospheric Barbershop Header (matching the video's visual anchor) */}
+      {/* Dark Atmospheric Barbershop Header */}
       <header className="relative bg-[#111215] text-white overflow-hidden">
         <div className="absolute inset-0">
           <img
-            src={SHOP_INFO.headerBgImage}
-            alt="Maicon Douglas atendendo na barbearia"
+            src={shopProfile.headerBgImage}
+            alt={`${shopProfile.barberName} atendendo na barbearia`}
             referrerPolicy="no-referrer"
             className="w-full h-full object-cover object-center opacity-35 scale-105"
           />
@@ -123,53 +144,47 @@ export function CatalogView({
           {/* Compact Top Utility Row */}
           <div className="flex items-center justify-between gap-4 text-xs text-white/80 mb-6">
             <a
-              href={SHOP_INFO.mapsDirectUrl}
+              href={shopProfile.mapsDirectUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 hover:text-white transition-colors truncate"
             >
               <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">Jardim Peri, São Paulo</span>
+              <span className="truncate">{shopProfile.addressShort}</span>
             </a>
 
-            <div className="flex items-center gap-3 shrink-0">
-              <a
-                href={SHOP_INFO.instagramUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap"
-              >
-                <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">{SHOP_INFO.instagramHandle}</span>
-              </a>
-              <button
-                type="button"
-                onClick={onOpenAdmin}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Painel do Barbeiro</span>
-              </button>
-            </div>
+            {shopProfile.instagramHandle && (
+              <div className="flex items-center gap-3 shrink-0">
+                <a
+                  href={shopProfile.instagramUrl || '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap"
+                >
+                  <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{shopProfile.instagramHandle}</span>
+                </a>
+              </div>
+            )}
           </div>
 
-          {/* Center Brand Identity (exact visual silhouette of reference video) */}
+          {/* Center Brand Identity */}
           <div className="flex flex-col items-center text-center max-w-xl mx-auto">
             <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white p-1 shadow-xl ring-2 ring-white/20 overflow-hidden mb-3.5">
               <img
-                src={SHOP_INFO.logoImage}
-                alt="Logo Barbearia Maicon Douglas"
+                src={shopProfile.logoImage}
+                alt={`Logo ${shopProfile.brandName}`}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain rounded-full"
               />
             </div>
 
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white [text-wrap:balance]">
-              {SHOP_INFO.brandName}
+              {shopProfile.brandName}
             </h1>
 
             <p className="mt-1.5 text-sm sm:text-base text-white/85 leading-relaxed max-w-md">
-              {SHOP_INFO.welcomeText}
+              {shopProfile.welcomeText}
             </p>
 
             <div className="mt-3.5 inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-white/95 bg-white/12 backdrop-blur-xs px-3.5 py-1.5 rounded-lg border border-white/15">
@@ -180,7 +195,7 @@ export function CatalogView({
         </div>
       </header>
 
-      {/* Main Content Container: Single-column mobile, 2-column responsive desktop */}
+      {/* Main Content Container */}
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-3 relative z-10">
         {shopConfig.notice && shopConfig.notice.trim().length > 0 && (
           <div className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-950 flex items-center gap-2.5">
@@ -202,7 +217,9 @@ export function CatalogView({
                 { id: 'cortes', label: 'Cortes & Combos' },
                 { id: 'adicionais', label: 'Barba & Adicionais' },
                 { id: 'tratamentos', label: 'Alisamento & Botox' },
-                { id: 'planos', label: 'Planos Mensais' },
+                ...(activePlans.length > 0
+                  ? [{ id: 'planos' as FilterTab, label: 'Planos Mensais' }]
+                  : []),
               ] as { id: FilterTab; label: string }[]
             ).map((tab) => {
               const active = activeFilter === tab.id;
@@ -213,13 +230,21 @@ export function CatalogView({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveFilter(tab.id)}
-                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`relative px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[#111215] text-white'
+                      ? 'text-white'
                       : 'text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7]'
                   }`}
                 >
-                  {tab.label}
+                  {active && (
+                    <motion.span
+                      layoutId="catalog-active-tab"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute inset-0 rounded-lg bg-[#111215]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
               );
             })}
@@ -228,9 +253,18 @@ export function CatalogView({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Left Column: Service Category Cards */}
-          <div className="lg:col-span-8 space-y-5">
+          <div className="lg:col-span-8">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeFilter}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                className="space-y-5"
+              >
             {visibleCategories.map((category) => {
-              const items = SERVICES.filter((s) => s.categoryId === category.id);
+              const items = activeServices.filter((s) => s.categoryId === category.id);
               return (
                 <section
                   key={category.id}
@@ -258,7 +292,6 @@ export function CatalogView({
                           key={service.id}
                           className="p-4 sm:p-5 flex items-center gap-3.5 sm:gap-4 hover:bg-[#FAFAFB] transition-colors"
                         >
-                          {/* Square Photo Thumbnail with "Ver" button (matching reference video) */}
                           <button
                             type="button"
                             onClick={() => setPreviewService(service)}
@@ -277,7 +310,6 @@ export function CatalogView({
                             </span>
                           </button>
 
-                          {/* Service Info */}
                           <div className="flex-1 min-w-0">
                             <button
                               type="button"
@@ -305,7 +337,6 @@ export function CatalogView({
                             </div>
                           </div>
 
-                          {/* Right Action Button: + Agendar / ✓ Adicionado */}
                           <button
                             type="button"
                             onClick={() => onToggleService(service.id)}
@@ -358,7 +389,7 @@ export function CatalogView({
                 </div>
 
                 <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {MONTHLY_PLANS.map((plan) => (
+                  {activePlans.map((plan) => (
                     <div
                       key={plan.id}
                       className={`rounded-xl p-4 sm:p-5 border flex flex-col justify-between ${
@@ -371,7 +402,9 @@ export function CatalogView({
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span
                             className={
-                              plan.featured ? 'text-white/75 font-medium' : 'text-[#52525B] font-medium'
+                              plan.featured
+                                ? 'text-white/75 font-medium'
+                                : 'text-[#52525B] font-medium'
                             }
                           >
                             {plan.subtitle}
@@ -426,7 +459,7 @@ export function CatalogView({
                       </div>
 
                       <a
-                        href={buildPlanWhatsAppUrl(plan.name, plan.priceReais)}
+                        href={buildPlanWhatsAppUrl(plan.name, plan.priceReais, shopProfile)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className={`mt-5 min-h-[42px] w-full px-4 py-2.5 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
@@ -443,15 +476,17 @@ export function CatalogView({
                 </div>
               </section>
             )}
+              </motion.div>
+            </AnimatePresence>
 
             {/* Mobile Shop Info Footer Card */}
-            <section className="lg:hidden bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-3 text-sm text-[#3F3F46]">
+            <section className="lg:hidden mt-5 bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-3 text-sm text-[#3F3F46]">
               <h2 className="font-display font-bold text-[#111215]">
                 Localização e Horários
               </h2>
               <p className="flex items-start gap-2.5 text-xs sm:text-sm">
                 <MapPin className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{SHOP_INFO.address}</span>
+                <span>{shopProfile.address}</span>
               </p>
               <p className="flex items-center gap-2.5 text-xs sm:text-sm">
                 <Clock className="w-4 h-4 text-[#111215] shrink-0" aria-hidden="true" />
@@ -459,7 +494,7 @@ export function CatalogView({
               </p>
               <div className="pt-1 flex gap-2.5">
                 <a
-                  href={SHOP_INFO.mapsDirectUrl}
+                  href={shopProfile.mapsDirectUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7]"
@@ -468,7 +503,7 @@ export function CatalogView({
                   Ver no mapa
                 </a>
                 <a
-                  href={`https://wa.me/${SHOP_INFO.whatsappNumber}`}
+                  href={whatsappDirectHref}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex-1 min-h-[42px] px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#15803D]"
@@ -487,7 +522,7 @@ export function CatalogView({
                 Seu Agendamento
               </h2>
               <p className="text-xs text-[#71717A] mt-0.5">
-                Com {SHOP_INFO.barberName}
+                Com {shopProfile.barberName}
               </p>
 
               {selectedServices.length === 0 ? (
@@ -556,7 +591,7 @@ export function CatalogView({
               <div className="space-y-2.5 text-xs text-[#52525B]">
                 <p className="flex items-start gap-2">
                   <MapPin className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
-                  <span>{SHOP_INFO.address}</span>
+                  <span>{shopProfile.address}</span>
                 </p>
                 <p className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-[#111215] shrink-0" aria-hidden="true" />
@@ -565,7 +600,7 @@ export function CatalogView({
               </div>
               <div className="pt-2 flex gap-2">
                 <a
-                  href={SHOP_INFO.mapsDirectUrl}
+                  href={shopProfile.mapsDirectUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex-1 min-h-[38px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] transition-colors"
@@ -574,7 +609,7 @@ export function CatalogView({
                   Mapa
                 </a>
                 <a
-                  href={`https://wa.me/${SHOP_INFO.whatsappNumber}`}
+                  href={whatsappDirectHref}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-[#16A34A] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#15803D] transition-colors"
@@ -588,7 +623,20 @@ export function CatalogView({
         </div>
       </main>
 
-      {/* Mobile Floating Sticky Bottom CTA (<= 15% viewport height, matching the video) */}
+      <footer className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-4 flex items-center justify-between text-xs text-[#A1A1AA]">
+        <span>
+          © {new Date().getFullYear()} {shopProfile.brandName}
+        </span>
+        <button
+          type="button"
+          onClick={onOpenAdmin}
+          className="hover:text-[#52525B] transition-colors cursor-pointer"
+        >
+          Área restrita
+        </button>
+      </footer>
+
+      {/* Mobile Floating Sticky Bottom CTA */}
       <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 p-3.5 bg-gradient-to-t from-[#F4F5F7] via-[#F4F5F7]/95 to-transparent pointer-events-none">
         <div className="max-w-lg mx-auto pointer-events-auto">
           <button

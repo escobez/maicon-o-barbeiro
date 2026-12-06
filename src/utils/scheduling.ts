@@ -1,11 +1,12 @@
-import { SHOP_INFO } from '../data/catalog';
+import { DEFAULT_SHOP_PROFILE, type ShopProfileData } from '../data/catalog';
 
 export interface ShopConfigData {
-  openDays: number[]; // 0 = Sun, 1 = Mon, 2 = Tue ... 6 = Sat
-  openHour: string;   // "09:00"
-  closeHour: string;  // "20:00"
-  slotIntervalMin: number; // 30
+  openDays: number[];
+  openHour: string;
+  closeHour: string;
+  slotIntervalMin: number;
   notice?: string;
+  soundAlerts?: boolean;
 }
 
 export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
@@ -14,6 +15,7 @@ export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
   closeHour: '20:00',
   slotIntervalMin: 30,
   notice: '',
+  soundAlerts: true,
 };
 
 export const WEEKDAY_NAMES_FULL = [
@@ -95,10 +97,6 @@ export function getAllDayTimeSlots(config: ShopConfigData): string[] {
   return slots;
 }
 
-/**
- * Given a start time and total duration in minutes, compute all interval slot IDs
- * required so multi-slot appointments (e.g., 70min = 3 x 30min slots) block contiguous slots.
- */
 export function getRequiredSlotTimes(
   startTime: string,
   durationMin: number,
@@ -161,7 +159,6 @@ export function getLiveOpenStatus(config: ShopConfigData): {
     };
   }
 
-  // Find next open day
   const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0);
   for (let i = 0; i < 7; i++) {
     if (config.openDays.includes(cursor.getDay())) {
@@ -191,64 +188,107 @@ export function formatBrazilPhoneInput(raw: string): string {
   return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 }
 
+export function formatWhatsappDisplayFromDigits(digitsRaw: string): string {
+  const digits = digitsRaw.replace(/\D/g, '');
+  const local = digits.startsWith('55') && digits.length >= 12 ? digits.slice(2) : digits;
+  return formatBrazilPhoneInput(local) || DEFAULT_SHOP_PROFILE.whatsappDisplay;
+}
+
 export function normalizePhoneDigits(phone: string): string {
   return phone.replace(/\D/g, '');
 }
 
-export function buildBookingWhatsAppUrl(params: {
-  customerName: string;
-  serviceNames: string[];
-  dateIso: string;
-  startTime: string;
-  totalPriceReais: number;
-  notes?: string;
-}): string {
+export function buildBookingWhatsAppMessage(
+  params: {
+    customerName: string;
+    customerPhone: string;
+    serviceNames: string[];
+    dateIso: string;
+    startTime: string;
+    totalPriceReais: number;
+    notes?: string;
+  },
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): string {
   const dateFormatted = formatDateLongPt(params.dateIso);
   const servicesText = params.serviceNames.join(' + ');
   const priceText = `R$ ${params.totalPriceReais.toFixed(2).replace('.', ',')}`;
   const lines = [
-    `Olá Maicon! Acabei de confirmar meu agendamento pelo site:`,
+    `*NOVO AGENDAMENTO - ${profile.brandName}*`,
     ``,
-    `*Cliente:* ${params.customerName}`,
-    `*Serviço:* ${servicesText}`,
+    `*Nome:* ${params.customerName}`,
+    `*Telefone:* ${params.customerPhone}`,
+    `*Serviços:* ${servicesText}`,
     `*Data:* ${dateFormatted} às ${params.startTime}`,
-    `*Valor:* ${priceText}`,
+    `*Valor total:* ${priceText}`,
   ];
   if (params.notes && params.notes.trim()) {
     lines.push(`*Observações:* ${params.notes.trim()}`);
   }
-  lines.push(``, `Endereço: ${SHOP_INFO.addressShort}`);
-  return `https://wa.me/${SHOP_INFO.whatsappNumber}?text=${encodeURIComponent(lines.join('\n'))}`;
+  return lines.join('\n');
 }
 
-export function buildPlanWhatsAppUrl(planName: string, priceReais: number): string {
-  const text = `Olá Maicon! Tenho interesse em assinar o *${planName}* (R$ ${priceReais},00/mês) da Barbearia Maicon Douglas. Pode me passar os detalhes?`;
-  return `https://wa.me/${SHOP_INFO.whatsappNumber}?text=${encodeURIComponent(text)}`;
+export function buildBookingWhatsAppUrl(
+  params: {
+    customerName: string;
+    customerPhone: string;
+    serviceNames: string[];
+    dateIso: string;
+    startTime: string;
+    totalPriceReais: number;
+    notes?: string;
+  },
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): string {
+  const message = buildBookingWhatsAppMessage(params, profile);
+  const cleanNumber =
+    profile.whatsappNumber.replace(/\D/g, '') || DEFAULT_SHOP_PROFILE.whatsappNumber;
+  return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(message)}`;
 }
 
-export function buildClientWhatsAppUrl(phone: string, customerName: string, dateIso: string, startTime: string, serviceNames: string[]): string {
+export function buildPlanWhatsAppUrl(
+  planName: string,
+  priceReais: number,
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): string {
+  const text = `Olá ${profile.barberName}! Tenho interesse em assinar o *${planName}* (R$ ${priceReais},00/mês) da ${profile.brandName}. Pode me passar os detalhes?`;
+  const cleanNumber = profile.whatsappNumber.replace(/\D/g, '') || DEFAULT_SHOP_PROFILE.whatsappNumber;
+  return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`;
+}
+
+export function buildClientWhatsAppUrl(
+  phone: string,
+  customerName: string,
+  dateIso: string,
+  startTime: string,
+  serviceNames: string[],
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): string {
   const digits = normalizePhoneDigits(phone);
   const fullNumber = digits.startsWith('55') ? digits : `55${digits}`;
   const dateShort = formatDateShortPt(dateIso);
   const text = [
-    `${customerName}, seu horário marcado na ${SHOP_INFO.brandName} está confirmado!`,
+    `${customerName}, seu horário marcado na ${profile.brandName} está confirmado!`,
     ``,
-    `Serviço: ${serviceNames.join(' + ')} com ${SHOP_INFO.barberName}`,
+    `Serviço: ${serviceNames.join(' + ')} com ${profile.barberName}`,
     `Data e hora: ${dateShort} às ${startTime}`,
-    `Endereço: ${SHOP_INFO.addressShort}`,
-    `Mapa: ${SHOP_INFO.mapsDirectUrl}`,
+    `Endereço: ${profile.addressShort}`,
+    `Mapa: ${profile.mapsDirectUrl}`,
   ].join('\n');
   return `https://wa.me/${fullNumber}?text=${encodeURIComponent(text)}`;
 }
 
-export function downloadBookingIcs(params: {
-  bookingId: string;
-  serviceNames: string[];
-  dateIso: string;
-  startTime: string;
-  durationMin: number;
-  totalPriceReais: number;
-}): void {
+export function downloadBookingIcs(
+  params: {
+    bookingId: string;
+    serviceNames: string[];
+    dateIso: string;
+    startTime: string;
+    durationMin: number;
+    totalPriceReais: number;
+  },
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): void {
   const [year, month, day] = params.dateIso.split('-').map(Number);
   const [hour, minute] = params.startTime.split(':').map(Number);
 
@@ -265,8 +305,8 @@ export function downloadBookingIcs(params: {
   };
 
   const nowStamp = formatIcsLocal(new Date());
-  const summary = `${params.serviceNames.join(' + ')} — ${SHOP_INFO.brandName}`;
-  const description = `Agendamento com ${SHOP_INFO.barberName}\\nServiços: ${params.serviceNames.join(', ')}\\nValor: R$ ${params.totalPriceReais.toFixed(2).replace('.', ',')}\\nWhatsApp: ${SHOP_INFO.whatsappDisplay}`;
+  const summary = `${params.serviceNames.join(' + ')} — ${profile.brandName}`;
+  const description = `Agendamento com ${profile.barberName}\\nServiços: ${params.serviceNames.join(', ')}\\nValor: R$ ${params.totalPriceReais.toFixed(2).replace('.', ',')}\\nWhatsApp: ${profile.whatsappDisplay}`;
 
   const icsLines = [
     'BEGIN:VCALENDAR',
@@ -281,11 +321,11 @@ export function downloadBookingIcs(params: {
     `DTEND:${formatIcsLocal(endDate)}`,
     `SUMMARY:${summary}`,
     `DESCRIPTION:${description}`,
-    `LOCATION:${SHOP_INFO.address}`,
+    `LOCATION:${profile.address}`,
     'BEGIN:VALARM',
     'TRIGGER:-PT30M',
     'ACTION:DISPLAY',
-    'DESCRIPTION:Lembrete do seu horário na Barbearia Maicon Douglas',
+    `DESCRIPTION:Lembrete do seu horário na ${profile.brandName}`,
     'END:VALARM',
     'END:VEVENT',
     'END:VCALENDAR',
@@ -295,7 +335,7 @@ export function downloadBookingIcs(params: {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `agendamento-maicon-douglas-${params.dateIso}.ics`;
+  a.download = `agendamento-${params.dateIso}.ics`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

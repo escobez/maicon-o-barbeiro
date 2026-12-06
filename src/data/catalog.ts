@@ -11,6 +11,8 @@ export interface BarbershopService {
   imageUrl: string;
   galleryImages: string[];
   featured?: boolean;
+  active: boolean;
+  sortOrder: number;
 }
 
 export interface MonthlyPlan {
@@ -22,6 +24,8 @@ export interface MonthlyPlan {
   description: string;
   features: string[];
   featured?: boolean;
+  active: boolean;
+  sortOrder: number;
 }
 
 export interface ServiceCategory {
@@ -30,23 +34,61 @@ export interface ServiceCategory {
   subtitle: string;
 }
 
-export const SHOP_INFO = {
+export interface ShopProfileData {
+  brandName: string;
+  barberName: string;
+  tagline: string;
+  welcomeText: string;
+  address: string;
+  addressShort: string;
+  mapsDirectUrl: string;
+  whatsappNumber: string;
+  whatsappDisplay: string;
+  instagramHandle: string;
+  instagramUrl: string;
+  logoImage: string;
+  headerBgImage: string;
+}
+
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'chrisawsamz2026@gmail.com';
+
+export const TRUSTED_ADMIN_EMAILS: { email: string; name: string }[] = [
+  { email: 'chrisawsamz2026@gmail.com', name: 'Proprietário Principal' },
+  { email: 'maiconfilhosamor@gmail.com', name: 'Maicon Douglas' },
+];
+
+export function isTrustedBootstrappedAdminEmail(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return TRUSTED_ADMIN_EMAILS.some((entry) => entry.email.toLowerCase() === normalized);
+}
+
+export const DEFAULT_SHOP_PROFILE: ShopProfileData = {
   brandName: 'Barbearia Maicon Douglas',
-  shortName: 'Maicon Douglas',
   barberName: 'Maicon Douglas',
   tagline: 'Especialista em degradê e cortes na navalha',
   welcomeText: 'Seja bem-vindo à Barbearia Maicon Douglas! Agende seu horário abaixo.',
   address: 'Gervásio Leite Rebelo, 1316 - Jardim Peri, São Paulo - SP, 02675-050',
   addressShort: 'Gervásio Leite Rebelo, 1316 - Jardim Peri, São Paulo - SP',
   mapsDirectUrl: 'https://maps.app.goo.gl/5LjtHod1E314ZAHw9',
-  whatsappNumber: '5511964365216',
-  whatsappDisplay: '(11) 96436-5216',
+  whatsappNumber: '5511965981201',
+  whatsappDisplay: '(11) 96598-1201',
   instagramHandle: '@maicondouglas092',
   instagramUrl: 'https://www.instagram.com/maicondouglas092?knvt=ZDNlZDc0MzIxNw==',
   logoImage: '/assets/aistudio/image_e0fe84d5.png',
   headerBgImage: '/assets/aistudio/foto7_47ff6b70.jpeg',
-  bootstrappedAdminEmail: 'chrisawsamz2026@gmail.com',
-} as const;
+};
+
+export const BUILT_IN_GALLERY_PHOTOS: { label: string; url: string }[] = [
+  { label: 'Degradê Alto (Esquerda)', url: '/assets/aistudio/foto1_47aa8cee.jpeg' },
+  { label: 'Skin Fade & Topete', url: '/assets/aistudio/foto2_9e301c90.jpeg' },
+  { label: 'Corte + Barba (Direita)', url: '/assets/aistudio/foto3_781c311a.jpeg' },
+  { label: 'Corte + Barba (Esquerda)', url: '/assets/aistudio/foto4_9ead8cb2.jpeg' },
+  { label: 'Freestyle Geométrico', url: '/assets/aistudio/foto5_e25e48c8.jpeg' },
+  { label: 'Freestyle Traços Lateral', url: '/assets/aistudio/foto6_e95c2a84.jpeg' },
+  { label: 'Maicon Douglas Modelando', url: '/assets/aistudio/foto7_47ff6b70.jpeg' },
+  { label: 'Logo Oficial Maicon Douglas', url: '/assets/aistudio/image_e0fe84d5.png' },
+];
 
 export const SERVICE_CATEGORIES: ServiceCategory[] = [
   {
@@ -66,8 +108,7 @@ export const SERVICE_CATEGORIES: ServiceCategory[] = [
   },
 ];
 
-export const SERVICES: BarbershopService[] = [
-  // Cortes de Cabelo e Combos
+export const DEFAULT_SERVICES: BarbershopService[] = [
   {
     id: 'corte-masculino',
     categoryId: 'cortes',
@@ -83,6 +124,8 @@ export const SERVICES: BarbershopService[] = [
       '/assets/aistudio/foto2_9e301c90.jpeg',
     ],
     featured: true,
+    active: true,
+    sortOrder: 1,
   },
   {
     id: 'corte-freestyle',
@@ -98,6 +141,8 @@ export const SERVICES: BarbershopService[] = [
       '/assets/aistudio/foto5_e25e48c8.jpeg',
       '/assets/aistudio/foto6_e95c2a84.jpeg',
     ],
+    active: true,
+    sortOrder: 2,
   },
   {
     id: 'corte-barba',
@@ -114,6 +159,8 @@ export const SERVICES: BarbershopService[] = [
       '/assets/aistudio/foto4_9ead8cb2.jpeg',
     ],
     featured: true,
+    active: true,
+    sortOrder: 3,
   },
   {
     id: 'corte-penteado',
@@ -129,9 +176,9 @@ export const SERVICES: BarbershopService[] = [
       '/assets/aistudio/foto7_47ff6b70.jpeg',
       '/assets/aistudio/foto2_9e301c90.jpeg',
     ],
+    active: true,
+    sortOrder: 4,
   },
-
-  // Barba e Adicionais
   {
     id: 'barba-e-bigode',
     categoryId: 'adicionais',
@@ -142,6 +189,8 @@ export const SERVICES: BarbershopService[] = [
     durationMin: 20,
     imageUrl: '/assets/aistudio/foto3_781c311a.jpeg',
     galleryImages: ['/assets/aistudio/foto3_781c311a.jpeg'],
+    active: true,
+    sortOrder: 5,
   },
   {
     id: 'barba-preenchida',
@@ -153,6 +202,8 @@ export const SERVICES: BarbershopService[] = [
     durationMin: 25,
     imageUrl: '/assets/aistudio/foto4_9ead8cb2.jpeg',
     galleryImages: ['/assets/aistudio/foto4_9ead8cb2.jpeg'],
+    active: true,
+    sortOrder: 6,
   },
   {
     id: 'barboterapia',
@@ -167,6 +218,8 @@ export const SERVICES: BarbershopService[] = [
       '/assets/aistudio/foto4_9ead8cb2.jpeg',
       '/assets/aistudio/foto3_781c311a.jpeg',
     ],
+    active: true,
+    sortOrder: 7,
   },
   {
     id: 'pigmentacao',
@@ -178,6 +231,8 @@ export const SERVICES: BarbershopService[] = [
     durationMin: 15,
     imageUrl: '/assets/aistudio/foto6_e95c2a84.jpeg',
     galleryImages: ['/assets/aistudio/foto6_e95c2a84.jpeg'],
+    active: true,
+    sortOrder: 8,
   },
   {
     id: 'penteado-opcional',
@@ -189,9 +244,9 @@ export const SERVICES: BarbershopService[] = [
     durationMin: 25,
     imageUrl: '/assets/aistudio/foto7_47ff6b70.jpeg',
     galleryImages: ['/assets/aistudio/foto7_47ff6b70.jpeg'],
+    active: true,
+    sortOrder: 9,
   },
-
-  // Alisamento & Botox
   {
     id: 'alisamento',
     categoryId: 'tratamentos',
@@ -202,6 +257,8 @@ export const SERVICES: BarbershopService[] = [
     durationMin: 30,
     imageUrl: '/assets/aistudio/foto2_9e301c90.jpeg',
     galleryImages: ['/assets/aistudio/foto2_9e301c90.jpeg'],
+    active: true,
+    sortOrder: 10,
   },
   {
     id: 'botox-capilar',
@@ -213,10 +270,12 @@ export const SERVICES: BarbershopService[] = [
     durationMin: 35,
     imageUrl: '/assets/aistudio/foto1_47aa8cee.jpeg',
     galleryImages: ['/assets/aistudio/foto1_47aa8cee.jpeg'],
+    active: true,
+    sortOrder: 11,
   },
 ];
 
-export const MONTHLY_PLANS: MonthlyPlan[] = [
+export const DEFAULT_MONTHLY_PLANS: MonthlyPlan[] = [
   {
     id: 'plano-basico',
     name: 'Plano Básico Mensal',
@@ -229,6 +288,9 @@ export const MONTHLY_PLANS: MonthlyPlan[] = [
       'Acabamento (pezinho) e sobrancelha inclusos',
       'Agendamento prioritário pelo WhatsApp',
     ],
+    featured: false,
+    active: true,
+    sortOrder: 1,
   },
   {
     id: 'plano-premium',
@@ -243,8 +305,36 @@ export const MONTHLY_PLANS: MonthlyPlan[] = [
       'Acabamento (pezinho) e sobrancelha inclusos',
       'Agendamento prioritário pelo WhatsApp',
     ],
+    active: true,
+    sortOrder: 2,
   },
 ];
+
+export function isSafeMediaUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  if (/^https:\/\//i.test(trimmed)) return true;
+  if (/^\/(assets|uploads)\/[a-zA-Z0-9_./\-]+$/.test(trimmed)) return true;
+  return false;
+}
+
+export function isSafeExternalUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  return /^https:\/\//i.test(trimmed);
+}
+
+export function slugifyId(name: string, prefix: string): string {
+  const slug = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${prefix}-${slug || 'item'}-${rand}`;
+}
 
 export function formatCurrency(reais: number): string {
   return `R$ ${reais.toFixed(2).replace('.', ',')}`;

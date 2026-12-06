@@ -1,23 +1,79 @@
 import { useEffect, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { AdminPanel } from './components/AdminPanel';
 import { BookingWizard } from './components/BookingWizard';
 import { CatalogView } from './components/CatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  DEFAULT_MONTHLY_PLANS,
+  DEFAULT_SERVICES,
+  DEFAULT_SHOP_PROFILE,
+  type BarbershopService,
+  type MonthlyPlan,
+  type ShopProfileData,
+} from './data/catalog';
 import { testConnection } from './firebase';
-import { fetchShopConfig } from './services/firestoreService';
+import {
+  fetchPlansCatalog,
+  fetchServicesCatalog,
+  fetchShopConfig,
+  fetchShopProfile,
+} from './services/firestoreService';
 import { DEFAULT_SHOP_CONFIG, type ShopConfigData } from './utils/scheduling';
 
 type AppView = 'catalog' | 'booking' | 'admin';
 
+const VIEW_TRANSITION = {
+  duration: 0.2,
+  ease: [0.16, 1, 0.3, 1] as const,
+};
+
+function isAdminUrl(): boolean {
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    path.endsWith('/admin') ||
+    path.endsWith('/painel') ||
+    hash === '#admin' ||
+    hash === '#painel' ||
+    params.has('admin') ||
+    params.has('painel')
+  );
+}
+
 export default function App() {
-  const [view, setView] = useState<AppView>('catalog');
+  const [view, setView] = useState<AppView>(() => (isAdminUrl() ? 'admin' : 'catalog'));
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
   const [wizardInitialStep, setWizardInitialStep] = useState<1 | 2>(1);
+
+  const [shopProfile, setShopProfile] = useState<ShopProfileData>(DEFAULT_SHOP_PROFILE);
   const [shopConfig, setShopConfig] = useState<ShopConfigData>(DEFAULT_SHOP_CONFIG);
+  const [services, setServices] = useState<BarbershopService[]>(DEFAULT_SERVICES);
+  const [servicesIsCustom, setServicesIsCustom] = useState(false);
+  const [plans, setPlans] = useState<MonthlyPlan[]>(DEFAULT_MONTHLY_PLANS);
+  const [plansIsCustom, setPlansIsCustom] = useState(false);
 
   useEffect(() => {
     void testConnection();
+    void fetchShopProfile().then(setShopProfile);
     void fetchShopConfig().then(setShopConfig);
+    void fetchServicesCatalog().then(({ items, isCustom }) => {
+      setServices(items);
+      setServicesIsCustom(isCustom);
+    });
+    void fetchPlansCatalog().then(({ items, isCustom }) => {
+      setPlans(items);
+      setPlansIsCustom(isCustom);
+    });
+
+    const onHashChange = () => {
+      if (isAdminUrl()) {
+        setView('admin');
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   const handleToggleService = (serviceId: string) => {
@@ -49,41 +105,98 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleOpenAdmin = () => {
+    if (window.location.hash !== '#admin') {
+      window.history.replaceState(null, '', '#admin');
+    }
+    setView('admin');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBackFromAdmin = () => {
+    if (window.location.hash === '#admin' || window.location.hash === '#painel') {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    setView('catalog');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
     <ErrorBoundary>
-      {view === 'catalog' && (
-        <CatalogView
-          shopConfig={shopConfig}
-          selectedServiceIds={selectedServiceIds}
-          onToggleService={handleToggleService}
-          onStartBooking={handleStartBooking}
-          onOpenAdmin={() => {
-            setView('admin');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-        />
-      )}
+      <MotionConfig reducedMotion="user">
+        <AnimatePresence mode="wait" initial={false}>
+          {view === 'catalog' && (
+            <motion.div
+              key="catalog"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={VIEW_TRANSITION}
+            >
+              <CatalogView
+                shopProfile={shopProfile}
+                shopConfig={shopConfig}
+                services={services}
+                plans={plans}
+                selectedServiceIds={selectedServiceIds}
+                onToggleService={handleToggleService}
+                onStartBooking={handleStartBooking}
+                onOpenAdmin={handleOpenAdmin}
+              />
+            </motion.div>
+          )}
 
-      {view === 'booking' && (
-        <BookingWizard
-          shopConfig={shopConfig}
-          selectedServiceIds={selectedServiceIds}
-          initialStep={wizardInitialStep}
-          onToggleService={handleToggleService}
-          onExit={handleExitBooking}
-        />
-      )}
+          {view === 'booking' && (
+            <motion.div
+              key="booking"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={VIEW_TRANSITION}
+            >
+              <BookingWizard
+                shopProfile={shopProfile}
+                shopConfig={shopConfig}
+                services={services}
+                selectedServiceIds={selectedServiceIds}
+                initialStep={wizardInitialStep}
+                onToggleService={handleToggleService}
+                onExit={handleExitBooking}
+              />
+            </motion.div>
+          )}
 
-      {view === 'admin' && (
-        <AdminPanel
-          shopConfig={shopConfig}
-          onConfigUpdated={setShopConfig}
-          onBackToCatalog={() => {
-            setView('catalog');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-        />
-      )}
+          {view === 'admin' && (
+            <motion.div
+              key="admin"
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={VIEW_TRANSITION}
+            >
+              <AdminPanel
+                shopProfile={shopProfile}
+                shopConfig={shopConfig}
+                services={services}
+                servicesIsCustom={servicesIsCustom}
+                plans={plans}
+                plansIsCustom={plansIsCustom}
+                onProfileUpdated={setShopProfile}
+                onConfigUpdated={setShopConfig}
+                onServicesUpdated={(next, isCustom) => {
+                  setServices(next);
+                  setServicesIsCustom(isCustom);
+                }}
+                onPlansUpdated={(next, isCustom) => {
+                  setPlans(next);
+                  setPlansIsCustom(isCustom);
+                }}
+                onBackToCatalog={handleBackFromAdmin}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

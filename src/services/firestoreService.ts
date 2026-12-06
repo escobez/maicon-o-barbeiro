@@ -115,31 +115,50 @@ export function saveLocalClientProfile(profile: {
 }
 
 // --- Shop Config ---
+function parseShopConfigDoc(data: Record<string, unknown>): ShopConfigData {
+  return {
+    openDays:
+      Array.isArray(data.openDays) && data.openDays.length > 0
+        ? (data.openDays as number[])
+        : DEFAULT_SHOP_CONFIG.openDays,
+    openHour: typeof data.openHour === 'string' ? data.openHour : DEFAULT_SHOP_CONFIG.openHour,
+    closeHour:
+      typeof data.closeHour === 'string' ? data.closeHour : DEFAULT_SHOP_CONFIG.closeHour,
+    slotIntervalMin:
+      typeof data.slotIntervalMin === 'number'
+        ? data.slotIntervalMin
+        : DEFAULT_SHOP_CONFIG.slotIntervalMin,
+    notice: typeof data.notice === 'string' ? data.notice : '',
+    soundAlerts:
+      typeof data.soundAlerts === 'boolean' ? data.soundAlerts : DEFAULT_SHOP_CONFIG.soundAlerts,
+  };
+}
+
 export async function fetchShopConfig(): Promise<ShopConfigData> {
   try {
     const snap = await getDoc(doc(db, 'shopConfig', 'main'));
     if (!snap.exists()) return DEFAULT_SHOP_CONFIG;
-    const data = snap.data();
-    return {
-      openDays:
-        Array.isArray(data.openDays) && data.openDays.length > 0
-          ? data.openDays
-          : DEFAULT_SHOP_CONFIG.openDays,
-      openHour: typeof data.openHour === 'string' ? data.openHour : DEFAULT_SHOP_CONFIG.openHour,
-      closeHour:
-        typeof data.closeHour === 'string' ? data.closeHour : DEFAULT_SHOP_CONFIG.closeHour,
-      slotIntervalMin:
-        typeof data.slotIntervalMin === 'number'
-          ? data.slotIntervalMin
-          : DEFAULT_SHOP_CONFIG.slotIntervalMin,
-      notice: typeof data.notice === 'string' ? data.notice : '',
-      soundAlerts:
-        typeof data.soundAlerts === 'boolean' ? data.soundAlerts : DEFAULT_SHOP_CONFIG.soundAlerts,
-    };
+    return parseShopConfigDoc(snap.data());
   } catch (error) {
     console.warn('Could not read shopConfig/main, using defaults:', error);
     return DEFAULT_SHOP_CONFIG;
   }
+}
+
+export function subscribeShopConfig(onData: (config: ShopConfigData) => void): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'shopConfig', 'main'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_SHOP_CONFIG);
+        return;
+      }
+      onData(parseShopConfigDoc(snap.data()));
+    },
+    (error) => {
+      console.warn('Could not subscribe to shopConfig/main:', error);
+    }
+  );
 }
 
 export async function saveShopConfig(config: ShopConfigData): Promise<void> {
@@ -163,44 +182,63 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
 }
 
 // --- Shop Profile ---
+function parseShopProfileDoc(d: Record<string, unknown>): ShopProfileData {
+  return {
+    brandName: typeof d.brandName === 'string' ? d.brandName : DEFAULT_SHOP_PROFILE.brandName,
+    barberName: typeof d.barberName === 'string' ? d.barberName : DEFAULT_SHOP_PROFILE.barberName,
+    tagline: typeof d.tagline === 'string' ? d.tagline : DEFAULT_SHOP_PROFILE.tagline,
+    welcomeText:
+      typeof d.welcomeText === 'string' ? d.welcomeText : DEFAULT_SHOP_PROFILE.welcomeText,
+    address: typeof d.address === 'string' ? d.address : DEFAULT_SHOP_PROFILE.address,
+    addressShort:
+      typeof d.addressShort === 'string' ? d.addressShort : DEFAULT_SHOP_PROFILE.addressShort,
+    mapsDirectUrl:
+      typeof d.mapsDirectUrl === 'string' ? d.mapsDirectUrl : DEFAULT_SHOP_PROFILE.mapsDirectUrl,
+    whatsappNumber:
+      typeof d.whatsappNumber === 'string'
+        ? d.whatsappNumber
+        : DEFAULT_SHOP_PROFILE.whatsappNumber,
+    whatsappDisplay:
+      typeof d.whatsappDisplay === 'string'
+        ? d.whatsappDisplay
+        : DEFAULT_SHOP_PROFILE.whatsappDisplay,
+    instagramHandle:
+      typeof d.instagramHandle === 'string'
+        ? d.instagramHandle
+        : DEFAULT_SHOP_PROFILE.instagramHandle,
+    instagramUrl:
+      typeof d.instagramUrl === 'string' ? d.instagramUrl : DEFAULT_SHOP_PROFILE.instagramUrl,
+    logoImage: typeof d.logoImage === 'string' ? d.logoImage : DEFAULT_SHOP_PROFILE.logoImage,
+    headerBgImage:
+      typeof d.headerBgImage === 'string' ? d.headerBgImage : DEFAULT_SHOP_PROFILE.headerBgImage,
+  };
+}
+
 export async function fetchShopProfile(): Promise<ShopProfileData> {
   try {
     const snap = await getDoc(doc(db, 'shopProfile', 'main'));
     if (!snap.exists()) return DEFAULT_SHOP_PROFILE;
-    const d = snap.data();
-    return {
-      brandName: typeof d.brandName === 'string' ? d.brandName : DEFAULT_SHOP_PROFILE.brandName,
-      barberName: typeof d.barberName === 'string' ? d.barberName : DEFAULT_SHOP_PROFILE.barberName,
-      tagline: typeof d.tagline === 'string' ? d.tagline : DEFAULT_SHOP_PROFILE.tagline,
-      welcomeText:
-        typeof d.welcomeText === 'string' ? d.welcomeText : DEFAULT_SHOP_PROFILE.welcomeText,
-      address: typeof d.address === 'string' ? d.address : DEFAULT_SHOP_PROFILE.address,
-      addressShort:
-        typeof d.addressShort === 'string' ? d.addressShort : DEFAULT_SHOP_PROFILE.addressShort,
-      mapsDirectUrl:
-        typeof d.mapsDirectUrl === 'string' ? d.mapsDirectUrl : DEFAULT_SHOP_PROFILE.mapsDirectUrl,
-      whatsappNumber:
-        typeof d.whatsappNumber === 'string'
-          ? d.whatsappNumber
-          : DEFAULT_SHOP_PROFILE.whatsappNumber,
-      whatsappDisplay:
-        typeof d.whatsappDisplay === 'string'
-          ? d.whatsappDisplay
-          : DEFAULT_SHOP_PROFILE.whatsappDisplay,
-      instagramHandle:
-        typeof d.instagramHandle === 'string'
-          ? d.instagramHandle
-          : DEFAULT_SHOP_PROFILE.instagramHandle,
-      instagramUrl:
-        typeof d.instagramUrl === 'string' ? d.instagramUrl : DEFAULT_SHOP_PROFILE.instagramUrl,
-      logoImage: typeof d.logoImage === 'string' ? d.logoImage : DEFAULT_SHOP_PROFILE.logoImage,
-      headerBgImage:
-        typeof d.headerBgImage === 'string' ? d.headerBgImage : DEFAULT_SHOP_PROFILE.headerBgImage,
-    };
+    return parseShopProfileDoc(snap.data());
   } catch (error) {
     console.warn('Could not read shopProfile/main, using defaults:', error);
     return DEFAULT_SHOP_PROFILE;
   }
+}
+
+export function subscribeShopProfile(onData: (profile: ShopProfileData) => void): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'shopProfile', 'main'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_SHOP_PROFILE);
+        return;
+      }
+      onData(parseShopProfileDoc(snap.data()));
+    },
+    (error) => {
+      console.warn('Could not subscribe to shopProfile/main:', error);
+    }
+  );
 }
 
 function trimMediaField(url: string): string {
@@ -237,52 +275,80 @@ export async function saveShopProfile(profile: ShopProfileData): Promise<void> {
 }
 
 // --- Dynamic Services Catalog ---
-export async function fetchServicesCatalog(): Promise<{
+function parseServiceDoc(id: string, data: Record<string, unknown>): BarbershopService {
+  const cat =
+    data.categoryId === 'adicionais' || data.categoryId === 'tratamentos'
+      ? (data.categoryId as ServiceCategoryId)
+      : 'cortes';
+  const imageUrl =
+    typeof data.imageUrl === 'string'
+      ? data.imageUrl
+      : '/assets/aistudio/foto1_47aa8cee.jpeg';
+  const gallery =
+    Array.isArray(data.galleryImages) && data.galleryImages.length > 0
+      ? data.galleryImages.map(String)
+      : [imageUrl];
+  return {
+    id,
+    categoryId: cat,
+    name: String(data.name ?? ''),
+    description: String(data.description ?? ''),
+    includedNote: typeof data.includedNote === 'string' ? data.includedNote : undefined,
+    priceReais: Number(data.priceReais ?? 0),
+    durationMin: Number(data.durationMin ?? 30),
+    imageUrl,
+    galleryImages: gallery,
+    featured: Boolean(data.featured),
+    active: data.active !== false,
+    sortOrder: Number(data.sortOrder ?? 99),
+  };
+}
+
+export async function fetchServicesCatalog(includeInactive = false): Promise<{
   items: BarbershopService[];
   isCustom: boolean;
 }> {
   try {
-    const q = query(collection(db, 'services'), limit(100));
+    const q = includeInactive
+      ? query(collection(db, 'services'), limit(100))
+      : query(collection(db, 'services'), where('active', '==', true), limit(100));
     const snap = await getDocs(q);
     if (snap.empty) {
       return { items: DEFAULT_SERVICES, isCustom: false };
     }
-    const items: BarbershopService[] = snap.docs
-      .map((d) => {
-        const data = d.data();
-        const cat =
-          data.categoryId === 'adicionais' || data.categoryId === 'tratamentos'
-            ? (data.categoryId as ServiceCategoryId)
-            : 'cortes';
-        const imageUrl =
-          typeof data.imageUrl === 'string'
-            ? data.imageUrl
-            : '/assets/aistudio/foto1_47aa8cee.jpeg';
-        const gallery =
-          Array.isArray(data.galleryImages) && data.galleryImages.length > 0
-            ? data.galleryImages.map(String)
-            : [imageUrl];
-        return {
-          id: d.id,
-          categoryId: cat,
-          name: String(data.name ?? ''),
-          description: String(data.description ?? ''),
-          includedNote: typeof data.includedNote === 'string' ? data.includedNote : undefined,
-          priceReais: Number(data.priceReais ?? 0),
-          durationMin: Number(data.durationMin ?? 30),
-          imageUrl,
-          galleryImages: gallery,
-          featured: Boolean(data.featured),
-          active: data.active !== false,
-          sortOrder: Number(data.sortOrder ?? 99),
-        };
-      })
+    const items = snap.docs
+      .map((d) => parseServiceDoc(d.id, d.data()))
       .sort((a, b) => a.sortOrder - b.sortOrder);
     return { items, isCustom: true };
   } catch (error) {
     console.warn('Could not fetch dynamic services, falling back to defaults:', error);
     return { items: DEFAULT_SERVICES, isCustom: false };
   }
+}
+
+export function subscribeServicesCatalog(
+  includeInactive: boolean,
+  onData: (result: { items: BarbershopService[]; isCustom: boolean }) => void
+): Unsubscribe {
+  const q = includeInactive
+    ? query(collection(db, 'services'), limit(100))
+    : query(collection(db, 'services'), where('active', '==', true), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (snap.empty) {
+        onData({ items: DEFAULT_SERVICES, isCustom: false });
+        return;
+      }
+      const items = snap.docs
+        .map((d) => parseServiceDoc(d.id, d.data()))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      onData({ items, isCustom: true });
+    },
+    (error) => {
+      console.warn('Could not subscribe to dynamic services:', error);
+    }
+  );
 }
 
 export async function saveServiceItem(service: BarbershopService): Promise<void> {
@@ -361,38 +427,66 @@ export async function seedDefaultServicesToFirestore(): Promise<void> {
 }
 
 // --- Dynamic Monthly Plans ---
-export async function fetchPlansCatalog(): Promise<{
+function parsePlanDoc(id: string, data: Record<string, unknown>): MonthlyPlan {
+  return {
+    id,
+    name: String(data.name ?? ''),
+    subtitle: String(data.subtitle ?? ''),
+    priceReais: Number(data.priceReais ?? 0),
+    billingCycle: String(data.billingCycle ?? '/mês'),
+    description: String(data.description ?? ''),
+    features: Array.isArray(data.features) ? data.features.map(String) : [],
+    featured: Boolean(data.featured),
+    active: data.active !== false,
+    sortOrder: Number(data.sortOrder ?? 99),
+  };
+}
+
+export async function fetchPlansCatalog(includeInactive = false): Promise<{
   items: MonthlyPlan[];
   isCustom: boolean;
 }> {
   try {
-    const q = query(collection(db, 'plans'), limit(30));
+    const q = includeInactive
+      ? query(collection(db, 'plans'), limit(30))
+      : query(collection(db, 'plans'), where('active', '==', true), limit(30));
     const snap = await getDocs(q);
     if (snap.empty) {
       return { items: DEFAULT_MONTHLY_PLANS, isCustom: false };
     }
-    const items: MonthlyPlan[] = snap.docs
-      .map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          name: String(data.name ?? ''),
-          subtitle: String(data.subtitle ?? ''),
-          priceReais: Number(data.priceReais ?? 0),
-          billingCycle: String(data.billingCycle ?? '/mês'),
-          description: String(data.description ?? ''),
-          features: Array.isArray(data.features) ? data.features.map(String) : [],
-          featured: Boolean(data.featured),
-          active: data.active !== false,
-          sortOrder: Number(data.sortOrder ?? 99),
-        };
-      })
+    const items = snap.docs
+      .map((d) => parsePlanDoc(d.id, d.data()))
       .sort((a, b) => a.sortOrder - b.sortOrder);
     return { items, isCustom: true };
   } catch (error) {
     console.warn('Could not fetch dynamic plans, falling back to defaults:', error);
     return { items: DEFAULT_MONTHLY_PLANS, isCustom: false };
   }
+}
+
+export function subscribePlansCatalog(
+  includeInactive: boolean,
+  onData: (result: { items: MonthlyPlan[]; isCustom: boolean }) => void
+): Unsubscribe {
+  const q = includeInactive
+    ? query(collection(db, 'plans'), limit(30))
+    : query(collection(db, 'plans'), where('active', '==', true), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (snap.empty) {
+        onData({ items: DEFAULT_MONTHLY_PLANS, isCustom: false });
+        return;
+      }
+      const items = snap.docs
+        .map((d) => parsePlanDoc(d.id, d.data()))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      onData({ items, isCustom: true });
+    },
+    (error) => {
+      console.warn('Could not subscribe to dynamic plans:', error);
+    }
+  );
 }
 
 export async function savePlanItem(plan: MonthlyPlan): Promise<void> {
@@ -807,7 +901,7 @@ export async function deleteGalleryPhoto(photoId: string): Promise<void> {
   }
 }
 
-function compressFileToDataUrl(file: File): Promise<string> {
+export function compressFileToDataUrl(file: File, targetMaxChars = 150_000): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(file);
@@ -818,7 +912,7 @@ function compressFileToDataUrl(file: File): Promise<string> {
         { maxDim: 800, quality: 0.78 },
         { maxDim: 640, quality: 0.72 },
         { maxDim: 500, quality: 0.65 },
-        { maxDim: 400, quality: 0.6 },
+        { maxDim: 400, quality: 0.58 },
       ];
 
       const canvas = document.createElement('canvas');
@@ -847,7 +941,7 @@ function compressFileToDataUrl(file: File): Promise<string> {
           ? webp
           : canvas.toDataURL('image/jpeg', quality);
         best = candidate;
-        if (candidate.length <= 165_000) {
+        if (candidate.length <= targetMaxChars) {
           resolve(candidate);
           return;
         }
@@ -898,6 +992,22 @@ export async function uploadAdminPhotoDataUrl(
     return { id: photoId, label, imageUrl: trimmed };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
+ * Best-effort archival of an uploaded photo into `/galleryPhotos` so it never
+ * blocks publishing the photo to the main storefront (`shopProfile` / `services`).
+ */
+export async function trySavePhotoToCloudGallery(
+  dataUrl: string,
+  customLabel?: string
+): Promise<GalleryPhotoRecord | null> {
+  if (!dataUrl.startsWith('data:image/')) return null;
+  try {
+    return await uploadAdminPhotoDataUrl(dataUrl, customLabel);
+  } catch {
+    return null;
   }
 }
 

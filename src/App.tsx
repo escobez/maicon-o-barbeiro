@@ -14,10 +14,10 @@ import {
 } from './data/catalog';
 import { testConnection } from './firebase';
 import {
-  fetchPlansCatalog,
-  fetchServicesCatalog,
-  fetchShopConfig,
-  fetchShopProfile,
+  subscribePlansCatalog,
+  subscribeServicesCatalog,
+  subscribeShopConfig,
+  subscribeShopProfile,
 } from './services/firestoreService';
 import { DEFAULT_SHOP_CONFIG, type ShopConfigData } from './utils/scheduling';
 
@@ -56,13 +56,13 @@ export default function App() {
 
   useEffect(() => {
     void testConnection();
-    void fetchShopProfile().then(setShopProfile);
-    void fetchShopConfig().then(setShopConfig);
-    void fetchServicesCatalog().then(({ items, isCustom }) => {
+    const unsubProfile = subscribeShopProfile(setShopProfile);
+    const unsubConfig = subscribeShopConfig(setShopConfig);
+    const unsubServices = subscribeServicesCatalog(false, ({ items, isCustom }) => {
       setServices(items);
       setServicesIsCustom(isCustom);
     });
-    void fetchPlansCatalog().then(({ items, isCustom }) => {
+    const unsubPlans = subscribePlansCatalog(false, ({ items, isCustom }) => {
       setPlans(items);
       setPlansIsCustom(isCustom);
     });
@@ -73,7 +73,13 @@ export default function App() {
       }
     };
     window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    return () => {
+      unsubProfile();
+      unsubConfig();
+      unsubServices();
+      unsubPlans();
+      window.removeEventListener('hashchange', onHashChange);
+    };
   }, []);
 
   const handleToggleService = (serviceId: string) => {

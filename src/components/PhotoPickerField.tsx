@@ -9,16 +9,13 @@ import {
 } from 'lucide-react';
 import { BUILT_IN_GALLERY_PHOTOS, isSafeMediaUrl } from '../data/catalog';
 import {
+  compressFileToDataUrl,
   deleteGalleryPhoto,
   fetchGalleryPhotos,
-  uploadAdminPhotoDataUrl,
+  trySavePhotoToCloudGallery,
   type GalleryPhotoRecord,
 } from '../services/firestoreService';
-import {
-  PhotoEditorModal,
-  readFileAsDataUrl,
-  type PhotoEditorAspect,
-} from './PhotoEditorModal';
+import { PhotoEditorModal, type PhotoEditorAspect } from './PhotoEditorModal';
 import { ServiceImage } from './ServiceImage';
 
 interface PhotoPickerFieldProps {
@@ -39,9 +36,8 @@ export function PhotoPickerField({
   circularPreview = false,
 }: PhotoPickerFieldProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [savingEditor, setSavingEditor] = useState(false);
+  const [processingFile, setProcessingFile] = useState(false);
   const [editorSource, setEditorSource] = useState<string | null>(null);
-  const [pendingLabel, setPendingLabel] = useState(label);
   const [showGallery, setShowGallery] = useState(false);
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [urlDraft, setUrlDraft] = useState('');
@@ -60,40 +56,33 @@ export function PhotoPickerField({
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
     setError('');
+    setProcessingFile(true);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
+      const maxChars = aspect === 'landscape' ? 180_000 : 145_000;
+      const compressed = await compressFileToDataUrl(file, maxChars);
+      onChange(compressed);
       const cleanName = file.name.replace(/\.[^.]+$/, '').trim() || label;
-      setPendingLabel(cleanName);
-      setEditorSource(dataUrl);
+      void trySavePhotoToCloudGallery(compressed, cleanName).then((saved) => {
+        if (saved) setCloudPhotos((prev) => [saved, ...prev]);
+      });
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível abrir esta foto. Tente outra imagem.'
+          : 'Não foi possível carregar esta foto. Tente outra imagem.'
       );
     } finally {
+      setProcessingFile(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  const handleConfirmEdited = async (compressedDataUrl: string) => {
-    setSavingEditor(true);
-    setError('');
-    try {
-      const saved = await uploadAdminPhotoDataUrl(compressedDataUrl, pendingLabel);
-      onChange(saved.imageUrl);
-      setCloudPhotos((prev) => [saved, ...prev]);
-      setEditorSource(null);
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível salvar esta foto. Tente outra imagem.';
-      setError(msg);
-      throw new Error(msg);
-    } finally {
-      setSavingEditor(false);
-    }
+  const handleConfirmCropped = (compressedDataUrl: string) => {
+    onChange(compressedDataUrl);
+    setEditorSource(null);
+    void trySavePhotoToCloudGallery(compressedDataUrl, label).then((saved) => {
+      if (saved) setCloudPhotos((prev) => [saved, ...prev]);
+    });
   };
 
   const handleDeleteCloudPhoto = async (photoId: string) => {
@@ -119,7 +108,7 @@ export function PhotoPickerField({
   };
 
   const displayCaption = value.startsWith('data:image/')
-    ? 'Foto salva na nuvem (pronta para exibir no site)'
+    ? 'Foto pronta para salvar no site'
     : value;
 
   return (
@@ -132,9 +121,10 @@ export function PhotoPickerField({
       <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB]">
         <button
           type="button"
+          disabled={processingFile}
           onClick={() => fileInputRef.current?.click()}
-          title="Toque para trocar esta foto"
-          className={`relative shrink-0 border border-[#E5E7EB] overflow-hidden cursor-pointer ${
+          aria-label={`Escolher foto para ${label}`}
+          className={`relative shrink-0 border border-[#D4D4D8] overflow-hidden cursor-pointer group ${
             circularPreview
               ? 'w-20 h-20 rounded-full'
               : aspect === 'landscape'
@@ -143,6 +133,13 @@ export function PhotoPickerField({
           }`}
         >
           <ServiceImage src={value} alt={label} className="w-full h-full" />
+          <span className="absolute bottom-1 right-1 w-6 h-6 rounded-full bg-[#111215]/90 text-white flex items-center justify-center shadow-sm">
+            {processingFile ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+          </span>
         </button>
 
         <div className="flex-1 min-w-0 space-y-2">
@@ -154,24 +151,12 @@ export function PhotoPickerField({
               className="hidden"
               onChange={(e) => void handleFileSelected(e.target.files?.[0])}
             />
-            <button
-              type="button"
-              disabled={savingEditor}
-              onClick={() => fileInputRef.current?.click()}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#111215] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-              Trocar foto
-            </button>
 
             <button
               type="button"
-              disabled={savingEditor || !value}
-              onClick={() => {
-                setPendingLabel(label);
-                setEditorSource(value);
-              }}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] disabled:opacity-60 cursor-pointer"
+              disabled={processingFile || !value}
+              onClick={() => setEditorSource(value)}
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] disabled:opacity-60 whitespace-nowrap cursor-pointer"
             >
               <Crop className="w-3.5 h-3.5" />
               Recortar
@@ -183,7 +168,7 @@ export function PhotoPickerField({
                 setShowGallery((v) => !v);
                 setShowUrlInput(false);
               }}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
             >
               <ImageIcon className="w-3.5 h-3.5" />
               Galeria
@@ -195,14 +180,16 @@ export function PhotoPickerField({
                 setShowUrlInput((v) => !v);
                 setShowGallery(false);
               }}
-              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
+              className="min-h-[40px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" />
               Link URL
             </button>
           </div>
 
-          <p className="text-[11px] text-[#71717A] truncate">{displayCaption}</p>
+          <p className="text-[11px] text-[#71717A] truncate">
+            Toque na foto ao lado para trocar · {displayCaption}
+          </p>
         </div>
       </div>
 
@@ -242,7 +229,7 @@ export function PhotoPickerField({
 
             {cloudPhotos.length === 0 && !loadingGallery ? (
               <p className="text-[11px] text-[#71717A]">
-                Nenhuma foto enviada ainda. Toque em &ldquo;Trocar foto&rdquo; para enviar do seu celular.
+                Nenhuma foto enviada ainda. Toque na miniatura acima para enviar do seu celular.
               </p>
             ) : (
               <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
@@ -325,14 +312,11 @@ export function PhotoPickerField({
       {editorSource && (
         <PhotoEditorModal
           sourceUrl={editorSource}
-          title={`Ajustar · ${label}`}
+          title={`Recortar · ${label}`}
           aspect={aspect}
           circularPreview={circularPreview}
-          saving={savingEditor}
-          onCancel={() => {
-            if (!savingEditor) setEditorSource(null);
-          }}
-          onConfirm={handleConfirmEdited}
+          onCancel={() => setEditorSource(null)}
+          onConfirm={handleConfirmCropped}
         />
       )}
     </div>

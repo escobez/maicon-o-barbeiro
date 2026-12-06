@@ -294,7 +294,10 @@ service cloud.firestore {
         configId == 'main' &&
         isValidShopConfig(incoming()) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'soundAlerts', 'updatedAt']);
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'notice', 'soundAlerts', 'updatedAt'])
+        );
       allow delete: if false;
     }
 
@@ -310,18 +313,21 @@ service cloud.firestore {
         profileId == 'main' &&
         isValidShopProfile(incoming()) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'brandName', 'barberName', 'tagline', 'welcomeText', 'address', 'addressShort',
-          'mapsDirectUrl', 'whatsappNumber', 'whatsappDisplay', 'instagramHandle',
-          'instagramUrl', 'logoImage', 'headerBgImage', 'updatedAt'
-        ]);
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'brandName', 'barberName', 'tagline', 'welcomeText', 'address', 'addressShort',
+            'mapsDirectUrl', 'whatsappNumber', 'whatsappDisplay', 'instagramHandle',
+            'instagramUrl', 'logoImage', 'headerBgImage', 'updatedAt'
+          ])
+        );
       allow delete: if false;
     }
 
     // 5. Editable services catalog
     match /services/{serviceId} {
       allow get: if isValidId(serviceId);
-      allow list: if resource.data.name is string && resource.data.name.size() >= 1;
+      allow list: if isAdmin() || resource.data.active == true;
       allow create: if isAdmin() &&
         isValidId(serviceId) &&
         isValidServiceItem(incoming()) &&
@@ -330,17 +336,20 @@ service cloud.firestore {
         isValidId(serviceId) &&
         isValidServiceItem(incoming()) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'categoryId', 'name', 'description', 'includedNote', 'priceReais', 'durationMin',
-          'imageUrl', 'galleryImages', 'featured', 'active', 'sortOrder', 'updatedAt'
-        ]);
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'categoryId', 'name', 'description', 'includedNote', 'priceReais', 'durationMin',
+            'imageUrl', 'galleryImages', 'featured', 'active', 'sortOrder', 'updatedAt'
+          ])
+        );
       allow delete: if isAdmin() && isValidId(serviceId);
     }
 
     // 6. Editable monthly subscription plans
     match /plans/{planId} {
       allow get: if isValidId(planId);
-      allow list: if resource.data.name is string && resource.data.name.size() >= 1;
+      allow list: if isAdmin() || resource.data.active == true;
       allow create: if isAdmin() &&
         isValidId(planId) &&
         isValidMonthlyPlan(incoming()) &&
@@ -349,10 +358,13 @@ service cloud.firestore {
         isValidId(planId) &&
         isValidMonthlyPlan(incoming()) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'subtitle', 'priceReais', 'billingCycle', 'description',
-          'features', 'featured', 'active', 'sortOrder', 'updatedAt'
-        ]);
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'subtitle', 'priceReais', 'billingCycle', 'description',
+            'features', 'featured', 'active', 'sortOrder', 'updatedAt'
+          ])
+        );
       allow delete: if isAdmin() && isValidId(planId);
     }
 

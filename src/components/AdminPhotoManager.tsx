@@ -3,10 +3,13 @@ import {
   AlertCircle,
   Camera,
   Check,
+  CheckCircle2,
   Crop,
+  ExternalLink,
   Image as ImageIcon,
   Loader2,
   Plus,
+  RotateCcw,
   Star,
   Trash2,
   Upload,
@@ -21,20 +24,17 @@ import {
   type ShopProfileData,
 } from '../data/catalog';
 import {
+  compressFileToDataUrl,
   deleteGalleryPhoto,
   fetchGalleryPhotos,
   saveServiceItem,
   saveShopProfile,
   seedDefaultServicesToFirestore,
+  trySavePhotoToCloudGallery,
   uploadAdminPhoto,
-  uploadAdminPhotoDataUrl,
   type GalleryPhotoRecord,
 } from '../services/firestoreService';
-import {
-  PhotoEditorModal,
-  readFileAsDataUrl,
-  type PhotoEditorAspect,
-} from './PhotoEditorModal';
+import { PhotoEditorModal, type PhotoEditorAspect } from './PhotoEditorModal';
 import { ServiceImage } from './ServiceImage';
 
 interface AdminPhotoManagerProps {
@@ -43,22 +43,45 @@ interface AdminPhotoManagerProps {
   servicesIsCustom: boolean;
   onProfileChanged: (next: ShopProfileData) => void;
   onServicesChanged: (next: BarbershopService[], isCustom: boolean) => void;
+  onBackToCatalog: () => void;
   onNotify: (message: string) => void;
 }
 
-type PhotoTarget =
-  | { kind: 'logo' }
-  | { kind: 'header' }
-  | { kind: 'service-main'; serviceId: string }
-  | { kind: 'service-extra'; serviceId: string }
-  | { kind: 'cloud-only' };
+type TargetKey = 'logo' | 'header' | `service:${string}`;
 
-interface PendingEditorState {
-  target: PhotoTarget;
-  sourceUrl: string;
+type FilePickerIntent =
+  | { kind: 'stage'; key: TargetKey; label: string }
+  | { kind: 'service-extra'; serviceId: string; label: string };
+
+interface StagedPhoto {
+  url: string;
   label: string;
+}
+
+interface CropEditorSession {
+  key: TargetKey;
+  title: string;
+  label: string;
+  sourceUrl: string;
   aspect: PhotoEditorAspect;
   circularPreview?: boolean;
+}
+
+function formatReadablePublishError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (raw.includes('permission-denied') || raw.includes('PERMISSION_DENIED')) {
+    return 'Sem permissão para salvar no Firebase. Saia e entre novamente com sua conta Google autorizada.';
+  }
+  if (raw.includes('offline') || raw.includes('network')) {
+    return 'Sem conexão com a internet. Verifique o sinal e tente novamente.';
+  }
+  if (raw.includes('exceeds the maximum') || raw.includes('muito grande')) {
+    return 'A foto ficou pesada demais. Tente outra imagem ou use "Recortar" para diminuir.';
+  }
+  if (raw && !raw.startsWith('{')) {
+    return raw;
+  }
+  return 'Não foi possível publicar a foto no site. Verifique sua conexão e tente novamente.';
 }
 
 export function AdminPhotoManager({
@@ -67,25 +90,30 @@ export function AdminPhotoManager({
   servicesIsCustom,
   onProfileChanged,
   onServicesChanged,
+  onBackToCatalog,
   onNotify,
 }: AdminPhotoManagerProps) {
   const [catFilter, setCatFilter] = useState<'all' | ServiceCategoryId>('all');
   const [cloudPhotos, setCloudPhotos] = useState<GalleryPhotoRecord[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(true);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState('');
 
-  // Pending file selection -> target
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Staged photos awaiting user confirmation via the black button
+  const [stagedByKey, setStagedByKey] = useState<Record<string, StagedPhoto>>({});
+  const [justPublishedKeys, setJustPublishedKeys] = useState<Record<string, boolean>>({});
+  const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
+  const [publishingKey, setPublishingKey] = useState<string | null>(null);
+  const [globalError, setGlobalError] = useState('');
+
+  // Hidden file inputs
+  const singleFileInputRef = useRef<HTMLInputElement | null>(null);
   const batchUploadRef = useRef<HTMLInputElement | null>(null);
-  const pendingFileTargetRef = useRef<PhotoTarget | null>(null);
+  const pendingIntentRef = useRef<FilePickerIntent | null>(null);
 
-  // Interactive crop/zoom/rotate editor modal
-  const [editorState, setEditorState] = useState<PendingEditorState | null>(null);
-  const [savingEditor, setSavingEditor] = useState(false);
+  // Optional crop/zoom/rotate editor modal
+  const [cropSession, setCropSession] = useState<CropEditorSession | null>(null);
 
-  // Quick gallery picker modal for any target
-  const [galleryTarget, setGalleryTarget] = useState<PhotoTarget | null>(null);
+  // Quick gallery picker modal
+  const [galleryPickerKey, setGalleryPickerKey] = useState<TargetKey | null>(null);
 
   useEffect(() => {
     setLoadingCloud(true);
@@ -100,193 +128,233 @@ export function AdminPhotoManager({
     }
   };
 
-  const getTargetMeta = (
-    target: PhotoTarget
-  ): { title: string; label: string; aspect: PhotoEditorAspect; circularPreview?: boolean } => {
-    if (target.kind === 'logo') {
-      return {
-        title: 'Editar Logo da Barbearia',
-        label: 'Logo da Barbearia',
-        aspect: 'square',
-        circularPreview: true,
-      };
-    }
-    if (target.kind === 'header') {
-      return {
-        title: 'Editar Foto de Capa',
-        label: 'Capa do Cabeçalho',
-        aspect: 'landscape',
-      };
-    }
-    if (target.kind === 'service-main' || target.kind === 'service-extra') {
-      const svc = services.find((s) => s.id === target.serviceId);
-      return {
-        title:
-          target.kind === 'service-extra'
-            ? `Foto Extra · ${svc?.name ?? 'Serviço'}`
-            : `Foto · ${svc?.name ?? 'Serviço'}`,
-        label: svc?.name ?? 'Foto de corte',
-        aspect: 'square',
-      };
-    }
-    return {
-      title: 'Ajustar Foto da Galeria',
-      label: 'Foto da Galeria',
-      aspect: 'square',
-    };
-  };
-
-  const applyPhotoToTarget = async (target: PhotoTarget, photoUrl: string) => {
-    setErrorMsg('');
-    if (target.kind === 'logo') {
-      const updated: ShopProfileData = { ...shopProfile, logoImage: photoUrl };
-      await saveShopProfile(updated);
-      onProfileChanged(updated);
-      onNotify('Logo da barbearia atualizado no site principal!');
-      return;
-    }
-
-    if (target.kind === 'header') {
-      const updated: ShopProfileData = { ...shopProfile, headerBgImage: photoUrl };
-      await saveShopProfile(updated);
-      onProfileChanged(updated);
-      onNotify('Foto de capa atualizada no site principal!');
-      return;
-    }
-
-    if (target.kind === 'service-main' || target.kind === 'service-extra') {
-      const current = services.find((s) => s.id === target.serviceId);
-      if (!current) return;
-
-      await ensureServicesSeeded();
-
-      let updated: BarbershopService;
-      if (target.kind === 'service-main') {
-        const rest = current.galleryImages.filter((u) => u !== current.imageUrl && u !== photoUrl);
-        updated = {
-          ...current,
-          imageUrl: photoUrl,
-          galleryImages: [photoUrl, ...rest].slice(0, 4),
-        };
-      } else {
-        const existing = current.galleryImages.length > 0 ? current.galleryImages : [current.imageUrl];
-        const nextGallery = existing.includes(photoUrl)
-          ? existing
-          : [...existing, photoUrl].slice(0, 4);
-        updated = {
-          ...current,
-          galleryImages: nextGallery,
-        };
-      }
-
-      await saveServiceItem(updated);
-      const nextList = services.map((s) => (s.id === updated.id ? updated : s));
-      onServicesChanged(nextList, true);
-      onNotify(
-        target.kind === 'service-extra'
-          ? `Foto extra adicionada em "${updated.name}"!`
-          : `Foto de "${updated.name}" atualizada no site principal!`
-      );
-    }
-  };
-
-  const triggerUploadForTarget = (target: PhotoTarget) => {
-    setErrorMsg('');
-    pendingFileTargetRef.current = target;
-    fileInputRef.current?.click();
-  };
-
-  const handleFileChosen = async (file: File | undefined) => {
-    const target = pendingFileTargetRef.current;
-    pendingFileTargetRef.current = null;
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    if (!file || !target) return;
-
-    setErrorMsg('');
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const meta = getTargetMeta(target);
-      setEditorState({
-        target,
-        sourceUrl: dataUrl,
-        label: meta.label,
-        aspect: meta.aspect,
-        circularPreview: meta.circularPreview,
+  const markPublishedBriefly = (key: string) => {
+    setJustPublishedKeys((prev) => ({ ...prev, [key]: true }));
+    window.setTimeout(() => {
+      setJustPublishedKeys((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
       });
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível abrir a foto escolhida.'
-      );
-    }
+    }, 3500);
   };
 
-  const openCropForCurrentPhoto = (target: PhotoTarget, currentUrl: string) => {
-    setErrorMsg('');
-    const meta = getTargetMeta(target);
-    setEditorState({
-      target,
-      sourceUrl: currentUrl,
-      label: meta.label,
-      aspect: meta.aspect,
-      circularPreview: meta.circularPreview,
+  const clearCardError = (key: string) => {
+    setCardErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
     });
   };
 
-  const handleConfirmEditedPhoto = async (compressedDataUrl: string) => {
-    if (!editorState) return;
-    setSavingEditor(true);
-    setErrorMsg('');
-    try {
-      const savedRecord = await uploadAdminPhotoDataUrl(compressedDataUrl, editorState.label);
-      setCloudPhotos((prev) => [savedRecord, ...prev]);
+  const stagePhoto = (key: TargetKey, url: string, label: string) => {
+    clearCardError(key);
+    setGlobalError('');
+    setStagedByKey((prev) => ({ ...prev, [key]: { url, label } }));
+  };
 
-      if (editorState.target.kind !== 'cloud-only') {
-        await applyPhotoToTarget(editorState.target, savedRecord.imageUrl);
+  const discardStaged = (key: TargetKey) => {
+    clearCardError(key);
+    setStagedByKey((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const openDevicePicker = (intent: FilePickerIntent) => {
+    setGlobalError('');
+    pendingIntentRef.current = intent;
+    singleFileInputRef.current?.click();
+  };
+
+  const handleSingleFileChosen = async (file: File | undefined) => {
+    const intent = pendingIntentRef.current;
+    pendingIntentRef.current = null;
+    if (singleFileInputRef.current) singleFileInputRef.current.value = '';
+    if (!file || !intent) return;
+
+    const targetKey =
+      intent.kind === 'stage' ? intent.key : (`service:${intent.serviceId}` as TargetKey);
+    const maxBytes = intent.kind === 'stage' && intent.key === 'header' ? 180_000 : 145_000;
+
+    clearCardError(targetKey);
+    setGlobalError('');
+    setPublishingKey(`compress:${targetKey}`);
+
+    try {
+      const compressed = await compressFileToDataUrl(file, maxBytes);
+
+      if (intent.kind === 'stage') {
+        stagePhoto(intent.key, compressed, intent.label);
       } else {
-        onNotify('Foto adicionada à sua galeria na nuvem!');
+        // Extra gallery photo for a service -> save directly to service
+        const svc = services.find((s) => s.id === intent.serviceId);
+        if (!svc) return;
+        await ensureServicesSeeded();
+        const baseGallery = svc.galleryImages.length > 0 ? svc.galleryImages : [svc.imageUrl];
+        const updated: BarbershopService = {
+          ...svc,
+          galleryImages: [...baseGallery, compressed].slice(0, 4),
+        };
+        await saveServiceItem(updated);
+        onServicesChanged(
+          services.map((s) => (s.id === updated.id ? updated : s)),
+          true
+        );
+        void trySavePhotoToCloudGallery(compressed, svc.name).then((saved) => {
+          if (saved) setCloudPhotos((prev) => [saved, ...prev]);
+        });
+        onNotify(`Foto extra publicada em "${svc.name}"!`);
+      }
+    } catch (err) {
+      const message = formatReadablePublishError(err);
+      setCardErrors((prev) => ({ ...prev, [targetKey]: message }));
+    } finally {
+      setPublishingKey(null);
+    }
+  };
+
+  const openOptionalCropper = (
+    key: TargetKey,
+    currentUrl: string,
+    title: string,
+    label: string,
+    aspect: PhotoEditorAspect,
+    circularPreview = false
+  ) => {
+    clearCardError(key);
+    setCropSession({
+      key,
+      title,
+      label,
+      sourceUrl: stagedByKey[key]?.url ?? currentUrl,
+      aspect,
+      circularPreview,
+    });
+  };
+
+  const publishSingleKey = async (
+    key: TargetKey,
+    overrideProfile?: ShopProfileData,
+    overrideServices?: BarbershopService[]
+  ): Promise<{ profile: ShopProfileData; services: BarbershopService[] }> => {
+    const staged = stagedByKey[key];
+    const activeProfile = overrideProfile ?? shopProfile;
+    const activeServices = overrideServices ?? services;
+
+    if (!staged) {
+      return { profile: activeProfile, services: activeServices };
+    }
+
+    clearCardError(key);
+
+    if (key === 'logo' || key === 'header') {
+      const updatedProfile: ShopProfileData =
+        key === 'logo'
+          ? { ...activeProfile, logoImage: staged.url }
+          : { ...activeProfile, headerBgImage: staged.url };
+
+      await saveShopProfile(updatedProfile);
+      onProfileChanged(updatedProfile);
+      discardStaged(key);
+      markPublishedBriefly(key);
+
+      // Non-blocking archival in cloud gallery
+      void trySavePhotoToCloudGallery(staged.url, staged.label).then((saved) => {
+        if (saved) setCloudPhotos((prev) => [saved, ...prev]);
+      });
+
+      return { profile: updatedProfile, services: activeServices };
+    }
+
+    const serviceId = key.replace('service:', '');
+    const currentSvc = activeServices.find((s) => s.id === serviceId);
+    if (!currentSvc) {
+      return { profile: activeProfile, services: activeServices };
+    }
+
+    await ensureServicesSeeded();
+    const rest = currentSvc.galleryImages.filter(
+      (u) => u !== currentSvc.imageUrl && u !== staged.url
+    );
+    const updatedSvc: BarbershopService = {
+      ...currentSvc,
+      imageUrl: staged.url,
+      galleryImages: [staged.url, ...rest].slice(0, 4),
+    };
+
+    await saveServiceItem(updatedSvc);
+    const nextServices = activeServices.map((s) => (s.id === updatedSvc.id ? updatedSvc : s));
+    onServicesChanged(nextServices, true);
+    discardStaged(key);
+    markPublishedBriefly(key);
+
+    // Non-blocking archival in cloud gallery
+    void trySavePhotoToCloudGallery(staged.url, updatedSvc.name).then((saved) => {
+      if (saved) setCloudPhotos((prev) => [saved, ...prev]);
+    });
+
+    return { profile: activeProfile, services: nextServices };
+  };
+
+  const handleConfirmCard = async (key: TargetKey, successLabel: string) => {
+    setPublishingKey(key);
+    setGlobalError('');
+    try {
+      await publishSingleKey(key);
+      onNotify(`${successLabel} atualizado no site principal!`);
+    } catch (err) {
+      const message = formatReadablePublishError(err);
+      setCardErrors((prev) => ({ ...prev, [key]: message }));
+    } finally {
+      setPublishingKey(null);
+    }
+  };
+
+  const handleConfirmAllStaged = async () => {
+    const keys = Object.keys(stagedByKey) as TargetKey[];
+    if (keys.length === 0) return;
+
+    setPublishingKey('batch-confirm');
+    setGlobalError('');
+    let runningProfile = shopProfile;
+    let runningServices = services;
+    let publishedCount = 0;
+
+    try {
+      for (const key of keys) {
+        try {
+          const result = await publishSingleKey(key, runningProfile, runningServices);
+          runningProfile = result.profile;
+          runningServices = result.services;
+          publishedCount++;
+        } catch (err) {
+          const message = formatReadablePublishError(err);
+          setCardErrors((prev) => ({ ...prev, [key]: message }));
+        }
       }
 
-      setEditorState(null);
-    } catch (err) {
-      const message =
-        err instanceof Error
-          ? err.message
-          : 'Erro ao salvar foto. Verifique sua conexão e tente novamente.';
-      setErrorMsg(message);
-      throw new Error(message);
+      if (publishedCount > 0) {
+        onNotify(
+          publishedCount === 1
+            ? '1 foto publicada no site principal!'
+            : `${publishedCount} fotos publicadas no site principal!`
+        );
+      }
     } finally {
-      setSavingEditor(false);
+      setPublishingKey(null);
     }
   };
 
-  const handlePickFromGallery = async (photoUrl: string) => {
-    if (!galleryTarget) return;
-    const key =
-      galleryTarget.kind === 'service-main' || galleryTarget.kind === 'service-extra'
-        ? galleryTarget.serviceId
-        : galleryTarget.kind;
-    setBusyKey(key);
-    setErrorMsg('');
-    try {
-      await applyPhotoToTarget(galleryTarget, photoUrl);
-      setGalleryTarget(null);
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível aplicar esta foto. Tente novamente.'
-      );
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleRemoveServiceExtraPhoto = async (service: BarbershopService, photoUrl: string) => {
+  const handleRemoveServicePhoto = async (service: BarbershopService, photoUrl: string) => {
     const remaining = service.galleryImages.filter((u) => u !== photoUrl);
     if (remaining.length === 0) return;
 
-    setBusyKey(service.id);
-    setErrorMsg('');
+    const key = `service:${service.id}` as TargetKey;
+    setPublishingKey(key);
+    clearCardError(key);
     try {
       await ensureServicesSeeded();
       const updated: BarbershopService = {
@@ -300,17 +368,18 @@ export function AdminPhotoManager({
         true
       );
       onNotify(`Foto removida de "${service.name}".`);
-    } catch {
-      setErrorMsg('Não foi possível remover a foto deste serviço.');
+    } catch (err) {
+      setCardErrors((prev) => ({ ...prev, [key]: formatReadablePublishError(err) }));
     } finally {
-      setBusyKey(null);
+      setPublishingKey(null);
     }
   };
 
   const handleSetPrimaryServicePhoto = async (service: BarbershopService, photoUrl: string) => {
     if (service.imageUrl === photoUrl) return;
-    setBusyKey(service.id);
-    setErrorMsg('');
+    const key = `service:${service.id}` as TargetKey;
+    setPublishingKey(key);
+    clearCardError(key);
     try {
       await ensureServicesSeeded();
       const reordered = [photoUrl, ...service.galleryImages.filter((u) => u !== photoUrl)];
@@ -324,18 +393,18 @@ export function AdminPhotoManager({
         services.map((s) => (s.id === updated.id ? updated : s)),
         true
       );
-      onNotify(`Foto principal de "${service.name}" atualizada!`);
-    } catch {
-      setErrorMsg('Não foi possível alterar a foto principal.');
+      onNotify(`Foto principal de "${service.name}" atualizada no site!`);
+    } catch (err) {
+      setCardErrors((prev) => ({ ...prev, [key]: formatReadablePublishError(err) }));
     } finally {
-      setBusyKey(null);
+      setPublishingKey(null);
     }
   };
 
   const handleBatchCloudUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setBusyKey('batch-upload');
-    setErrorMsg('');
+    setPublishingKey('batch-upload');
+    setGlobalError('');
     let uploadedCount = 0;
     try {
       const list = Array.from(files).slice(0, 6);
@@ -352,28 +421,24 @@ export function AdminPhotoManager({
         );
       }
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Erro ao enviar uma ou mais fotos para a galeria.'
-      );
+      setGlobalError(formatReadablePublishError(err));
     } finally {
-      setBusyKey(null);
+      setPublishingKey(null);
       if (batchUploadRef.current) batchUploadRef.current.value = '';
     }
   };
 
   const handleDeleteCloudPhoto = async (photoId: string) => {
-    setBusyKey(photoId);
-    setErrorMsg('');
+    setPublishingKey(photoId);
+    setGlobalError('');
     try {
       await deleteGalleryPhoto(photoId);
       setCloudPhotos((prev) => prev.filter((p) => p.id !== photoId));
       onNotify('Foto removida da sua galeria.');
-    } catch {
-      setErrorMsg('Não foi possível excluir esta foto da galeria.');
+    } catch (err) {
+      setGlobalError(formatReadablePublishError(err));
     } finally {
-      setBusyKey(null);
+      setPublishingKey(null);
     }
   };
 
@@ -382,18 +447,105 @@ export function AdminPhotoManager({
       ? services
       : services.filter((s) => s.categoryId === catFilter);
 
+  const stagedCount = Object.keys(stagedByKey).length;
+
+  const getLabelForKey = (key: TargetKey): string => {
+    if (key === 'logo') return 'Logo da Barbearia';
+    if (key === 'header') return 'Foto de Capa';
+    const svc = services.find((s) => `service:${s.id}` === key);
+    return svc?.name ?? 'Foto do Serviço';
+  };
+
+  const renderPrimaryConfirmButton = (
+    key: TargetKey,
+    targetLabel: string,
+    defaultSelectLabel: string
+  ) => {
+    const hasStaged = Boolean(stagedByKey[key]);
+    const isBusy =
+      publishingKey === key ||
+      publishingKey === `compress:${key}` ||
+      publishingKey === 'batch-confirm';
+    const isPublished = Boolean(justPublishedKeys[key]);
+
+    if (hasStaged) {
+      return (
+        <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleConfirmCard(key, targetLabel)}
+            className="flex-1 min-h-[44px] px-4 py-2 rounded-xl bg-[#111215] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[#27272A] active:scale-[0.98] disabled:opacity-60 transition-all whitespace-nowrap cursor-pointer"
+          >
+            {isBusy ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Publicando...
+              </>
+            ) : (
+              <>
+                <Check className="w-4 h-4" />
+                Confirmar e publicar
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => discardStaged(key)}
+            aria-label="Cancelar nova foto"
+            title="Cancelar alteração"
+            className="min-h-[44px] min-w-[44px] rounded-xl border border-[#D4D4D8] bg-white text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7] flex items-center justify-center cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        disabled={isBusy}
+        onClick={() => openDevicePicker({ kind: 'stage', key, label: targetLabel })}
+        className={`flex-1 min-w-[160px] min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap cursor-pointer ${
+          isPublished
+            ? 'bg-[#16A34A] text-white hover:bg-[#15803D]'
+            : 'bg-[#111215] text-white hover:bg-[#27272A]'
+        }`}
+      >
+        {isBusy ? (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Carregando...
+          </>
+        ) : isPublished ? (
+          <>
+            <CheckCircle2 className="w-4 h-4" />
+            Publicado no site
+          </>
+        ) : (
+          <>
+            <Camera className="w-4 h-4" />
+            {defaultSelectLabel}
+          </>
+        )}
+      </button>
+    );
+  };
+
   return (
-    <div className="space-y-6">
-      {/* Hidden single file input (opens crop/zoom/rotate editor) */}
+    <div className={`space-y-6 ${stagedCount > 1 ? 'pb-24' : ''}`}>
+      {/* Hidden single file input (stages photo immediately without forced cropper) */}
       <input
-        ref={fileInputRef}
+        ref={singleFileInputRef}
         type="file"
         accept="image/*"
         className="hidden"
-        onChange={(e) => void handleFileChosen(e.target.files?.[0])}
+        onChange={(e) => void handleSingleFileChosen(e.target.files?.[0])}
       />
 
-      {/* Hidden multi-file input for quick gallery uploads */}
+      {/* Hidden multi-file input for quick cloud gallery uploads */}
       <input
         ref={batchUploadRef}
         type="file"
@@ -403,15 +555,35 @@ export function AdminPhotoManager({
         onChange={(e) => void handleBatchCloudUpload(e.target.files)}
       />
 
-      {errorMsg && (
+      {/* Concise Top Guide + Live Storefront Shortcut */}
+      <div className="bg-white rounded-2xl border border-[#E5E7EB] p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-base font-bold text-[#111215]">
+            Gerenciador de Fotos do Site
+          </h2>
+          <p className="text-xs text-[#52525B] mt-0.5">
+            1. Toque na foto para escolher uma nova imagem · 2. Clique no botão preto para confirmar e publicar no site principal.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onBackToCatalog}
+          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 whitespace-nowrap self-start sm:self-auto cursor-pointer"
+        >
+          <ExternalLink className="w-3.5 h-3.5" />
+          Ver na vitrine
+        </button>
+      </div>
+
+      {globalError && (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs sm:text-sm font-medium text-red-700 flex items-center justify-between gap-3">
           <span className="inline-flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            {errorMsg}
+            {globalError}
           </span>
           <button
             type="button"
-            onClick={() => setErrorMsg('')}
+            onClick={() => setGlobalError('')}
             aria-label="Fechar aviso"
             className="text-red-700 hover:text-red-900 cursor-pointer"
           >
@@ -423,131 +595,200 @@ export function AdminPhotoManager({
       {/* ==================== SECTION 1: BARBERSHOP BRAND PHOTOS ==================== */}
       <section className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-[#F0F1F3]">
-          <h2 className="font-display text-base font-bold text-[#111215]">
-            Fotos Principais da Barbearia
-          </h2>
+          <h3 className="font-display text-sm sm:text-base font-bold text-[#111215]">
+            Logo e Capa da Barbearia
+          </h3>
           <p className="text-xs text-[#71717A] mt-0.5">
-            Troque, recorte ou gire o logo e a capa do site — tudo salva automaticamente na hora.
+            Toque diretamente na foto para selecionar do celular e confirme no botão preto.
           </p>
         </div>
 
         <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Logo Card */}
-          <div className="rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] p-4 flex flex-col justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="w-20 h-20 rounded-full bg-white border border-[#E5E7EB] p-1 overflow-hidden shrink-0">
-                <img
-                  src={shopProfile.logoImage}
-                  alt="Logo da barbearia"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover rounded-full"
-                />
-              </div>
-              <div className="min-w-0">
-                <h3 className="font-display text-sm font-bold text-[#111215]">
-                  Logo Circular
-                </h3>
-                <p className="text-xs text-[#71717A] mt-0.5">
-                  Aparece no topo do site e na tela de acesso.
-                </p>
-              </div>
-            </div>
+          {(() => {
+            const key: TargetKey = 'logo';
+            const staged = stagedByKey[key];
+            const previewUrl = staged?.url ?? shopProfile.logoImage;
+            const err = cardErrors[key];
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={busyKey === 'logo'}
-                onClick={() => triggerUploadForTarget({ kind: 'logo' })}
-                className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#111215] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
+            return (
+              <div
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
+                  staged
+                    ? 'border-[#111215] bg-white'
+                    : 'border-[#E5E7EB] bg-[#FAFAFB]'
+                }`}
               >
-                <Camera className="w-3.5 h-3.5" />
-                Trocar logo
-              </button>
-              <button
-                type="button"
-                disabled={busyKey === 'logo'}
-                onClick={() => openCropForCurrentPhoto({ kind: 'logo' }, shopProfile.logoImage)}
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
-              >
-                <Crop className="w-3.5 h-3.5" />
-                Recortar
-              </button>
-              <button
-                type="button"
-                disabled={busyKey === 'logo'}
-                onClick={() => setGalleryTarget({ kind: 'logo' })}
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                Galeria
-              </button>
-            </div>
-          </div>
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDevicePicker({ kind: 'stage', key, label: 'Logo da Barbearia' })
+                    }
+                    aria-label="Escolher novo logo da barbearia"
+                    className="relative w-20 h-20 rounded-full bg-white border border-[#D4D4D8] p-1 overflow-hidden shrink-0 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111215]"
+                  >
+                    <img
+                      src={previewUrl}
+                      alt="Logo da barbearia"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover rounded-full group-hover:opacity-85 transition-opacity"
+                    />
+                    <span className="absolute bottom-1 right-1 w-6 h-6 rounded-full bg-[#111215] text-white flex items-center justify-center shadow-sm">
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                  </button>
+
+                  <div className="min-w-0">
+                    <h4 className="font-display text-sm font-bold text-[#111215]">
+                      Logo Circular
+                    </h4>
+                    <p className="text-xs text-[#52525B] mt-0.5">
+                      {staged
+                        ? 'Nova foto selecionada · Clique abaixo para publicar'
+                        : 'Toque no logo ao lado para escolher uma foto nova'}
+                    </p>
+                  </div>
+                </div>
+
+                {err && (
+                  <p className="text-xs font-medium text-red-600 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{err}</span>
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {renderPrimaryConfirmButton(key, 'Logo', 'Escolher logo')}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openOptionalCropper(
+                        key,
+                        shopProfile.logoImage,
+                        'Recortar Logo da Barbearia',
+                        'Logo da Barbearia',
+                        'square',
+                        true
+                      )
+                    }
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
+                  >
+                    <Crop className="w-3.5 h-3.5" />
+                    Recortar
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setGalleryPickerKey(key)}
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    Galeria
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Header Cover Card */}
-          <div className="rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] p-4 flex flex-col justify-between gap-4">
-            <div className="flex items-center gap-4">
-              <div className="w-28 h-20 rounded-xl bg-[#111215] border border-[#E5E7EB] overflow-hidden shrink-0">
-                <ServiceImage
-                  src={shopProfile.headerBgImage}
-                  alt="Capa do cabeçalho"
-                  className="w-full h-full"
-                  imgClassName="w-full h-full object-cover object-center"
-                />
-              </div>
-              <div className="min-w-0">
-                <h3 className="font-display text-sm font-bold text-[#111215]">
-                  Foto de Capa (Banner)
-                </h3>
-                <p className="text-xs text-[#71717A] mt-0.5">
-                  Imagem de fundo exibida atrás do logo no topo do site.
-                </p>
-              </div>
-            </div>
+          {(() => {
+            const key: TargetKey = 'header';
+            const staged = stagedByKey[key];
+            const previewUrl = staged?.url ?? shopProfile.headerBgImage;
+            const err = cardErrors[key];
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={busyKey === 'header'}
-                onClick={() => triggerUploadForTarget({ kind: 'header' })}
-                className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#111215] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
+            return (
+              <div
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-4 transition-colors ${
+                  staged
+                    ? 'border-[#111215] bg-white'
+                    : 'border-[#E5E7EB] bg-[#FAFAFB]'
+                }`}
               >
-                <Camera className="w-3.5 h-3.5" />
-                Trocar capa
-              </button>
-              <button
-                type="button"
-                disabled={busyKey === 'header'}
-                onClick={() =>
-                  openCropForCurrentPhoto({ kind: 'header' }, shopProfile.headerBgImage)
-                }
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
-              >
-                <Crop className="w-3.5 h-3.5" />
-                Recortar
-              </button>
-              <button
-                type="button"
-                disabled={busyKey === 'header'}
-                onClick={() => setGalleryTarget({ kind: 'header' })}
-                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                Galeria
-              </button>
-            </div>
-          </div>
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openDevicePicker({ kind: 'stage', key, label: 'Capa do Cabeçalho' })
+                    }
+                    aria-label="Escolher nova foto de capa"
+                    className="relative w-28 h-20 rounded-xl bg-[#111215] border border-[#D4D4D8] overflow-hidden shrink-0 group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111215]"
+                  >
+                    <ServiceImage
+                      src={previewUrl}
+                      alt="Capa do cabeçalho"
+                      className="w-full h-full"
+                      imgClassName="w-full h-full object-cover object-center group-hover:opacity-85 transition-opacity"
+                    />
+                    <span className="absolute bottom-1.5 right-1.5 w-6 h-6 rounded-full bg-[#111215]/90 text-white flex items-center justify-center shadow-sm">
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                    </span>
+                  </button>
+
+                  <div className="min-w-0">
+                    <h4 className="font-display text-sm font-bold text-[#111215]">
+                      Foto de Capa (Topo)
+                    </h4>
+                    <p className="text-xs text-[#52525B] mt-0.5">
+                      {staged
+                        ? 'Nova capa selecionada · Clique abaixo para publicar'
+                        : 'Toque na capa ao lado para escolher uma foto nova'}
+                    </p>
+                  </div>
+                </div>
+
+                {err && (
+                  <p className="text-xs font-medium text-red-600 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{err}</span>
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {renderPrimaryConfirmButton(key, 'Foto de capa', 'Escolher capa')}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openOptionalCropper(
+                        key,
+                        shopProfile.headerBgImage,
+                        'Recortar Foto de Capa',
+                        'Capa do Cabeçalho',
+                        'landscape'
+                      )
+                    }
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
+                  >
+                    <Crop className="w-3.5 h-3.5" />
+                    Recortar
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setGalleryPickerKey(key)}
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    Galeria
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </section>
 
       {/* ==================== SECTION 2: SERVICE / CUT PHOTOS ==================== */}
       <section className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-[#F0F1F3]">
-          <h2 className="font-display text-base font-bold text-[#111215]">
+          <h3 className="font-display text-sm sm:text-base font-bold text-[#111215]">
             Fotos dos Cortes e Serviços
-          </h2>
+          </h3>
           <p className="text-xs text-[#71717A] mt-0.5">
-            Toque em &ldquo;Trocar foto&rdquo; para escolher do celular, ajustar o enquadramento e publicar direto na vitrine.
+            Toque na foto de qualquer corte para escolher do celular e confirme no botão preto para atualizar o site.
           </p>
         </div>
 
@@ -563,7 +804,7 @@ export function AdminPhotoManager({
               key={tab.id}
               type="button"
               onClick={() => setCatFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                 catFilter === tab.id
                   ? 'bg-[#111215] text-white'
                   : 'bg-white border border-[#E5E7EB] text-[#52525B] hover:text-[#111215]'
@@ -577,45 +818,62 @@ export function AdminPhotoManager({
         {/* Visual Grid of Services */}
         <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredServices.map((service) => {
-            const isBusy = busyKey === service.id;
+            const key: TargetKey = `service:${service.id}`;
+            const staged = stagedByKey[key];
+            const previewUrl = staged?.url ?? service.imageUrl;
+            const err = cardErrors[key];
+            const isBusy =
+              publishingKey === key ||
+              publishingKey === `compress:${key}` ||
+              publishingKey === 'batch-confirm';
             const photos =
               service.galleryImages.length > 0 ? service.galleryImages : [service.imageUrl];
 
             return (
               <div
                 key={service.id}
-                className="rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] p-4 flex flex-col justify-between gap-3.5"
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-3.5 transition-colors ${
+                  staged
+                    ? 'border-[#111215] bg-white'
+                    : 'border-[#E5E7EB] bg-[#FAFAFB]'
+                }`}
               >
                 <div className="flex items-start gap-3.5">
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() =>
-                      triggerUploadForTarget({ kind: 'service-main', serviceId: service.id })
+                      openDevicePicker({ kind: 'stage', key, label: service.name })
                     }
-                    className="relative w-20 h-20 rounded-xl overflow-hidden shrink-0 border border-[#E5E7EB] group cursor-pointer"
-                    title="Toque para trocar a foto principal"
+                    aria-label={`Escolher nova foto para ${service.name}`}
+                    className="relative w-20 h-20 rounded-xl overflow-hidden shrink-0 border border-[#D4D4D8] group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111215]"
                   >
                     <ServiceImage
-                      src={service.imageUrl}
+                      src={previewUrl}
                       alt={service.name}
                       className="w-full h-full"
+                      imgClassName="w-full h-full object-cover object-top group-hover:opacity-85 transition-opacity"
                     />
-                    <span className="absolute inset-x-0 bottom-0 py-0.5 bg-black/70 text-white text-[10px] font-semibold inline-flex items-center justify-center gap-1">
-                      <Camera className="w-3 h-3" />
-                      Trocar
+                    <span className="absolute bottom-1 right-1 w-6 h-6 rounded-full bg-[#111215]/90 text-white flex items-center justify-center shadow-sm">
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                     </span>
                   </button>
 
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="font-display text-sm font-bold text-[#111215] truncate">
+                      <h4 className="font-display text-sm font-bold text-[#111215] truncate">
                         {service.name}
-                      </h3>
+                      </h4>
                       <span className="font-mono tabular-nums text-xs font-semibold text-[#52525B] shrink-0">
                         {formatCurrencyCompact(service.priceReais)}
                       </span>
                     </div>
+
+                    <p className="text-xs text-[#52525B] mt-0.5">
+                      {staged
+                        ? 'Nova foto selecionada · Confirme abaixo para publicar'
+                        : 'Toque na foto ao lado para trocar'}
+                    </p>
 
                     {/* Multi-photo strip for this service */}
                     <div className="mt-2.5 flex items-center flex-wrap gap-2">
@@ -628,7 +886,7 @@ export function AdminPhotoManager({
                               disabled={isBusy}
                               onClick={() => void handleSetPrimaryServicePhoto(service, photoUrl)}
                               title={isMain ? 'Foto principal' : 'Definir como foto principal'}
-                              className={`w-11 h-11 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
+                              className={`w-10 h-10 rounded-lg overflow-hidden border-2 transition-all cursor-pointer ${
                                 isMain
                                   ? 'border-[#111215]'
                                   : 'border-[#D4D4D8] opacity-80 hover:opacity-100'
@@ -654,9 +912,7 @@ export function AdminPhotoManager({
                                 type="button"
                                 disabled={isBusy}
                                 aria-label="Remover foto deste corte"
-                                onClick={() =>
-                                  void handleRemoveServiceExtraPhoto(service, photoUrl)
-                                }
+                                onClick={() => void handleRemoveServicePhoto(service, photoUrl)}
                                 className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-red-600 text-white flex items-center justify-center hover:bg-red-700 cursor-pointer"
                               >
                                 <X className="w-2.5 h-2.5" />
@@ -671,10 +927,14 @@ export function AdminPhotoManager({
                           type="button"
                           disabled={isBusy}
                           onClick={() =>
-                            triggerUploadForTarget({ kind: 'service-extra', serviceId: service.id })
+                            openDevicePicker({
+                              kind: 'service-extra',
+                              serviceId: service.id,
+                              label: service.name,
+                            })
                           }
-                          title="Adicionar outra foto para este corte"
-                          className="w-11 h-11 rounded-lg border border-dashed border-[#A1A1AA] bg-white hover:border-[#111215] hover:text-[#111215] text-[#71717A] flex items-center justify-center transition-colors cursor-pointer"
+                          title="Adicionar foto extra neste serviço"
+                          className="w-10 h-10 rounded-lg border border-dashed border-[#A1A1AA] bg-white hover:border-[#111215] hover:text-[#111215] text-[#71717A] flex items-center justify-center transition-colors cursor-pointer"
                         >
                           <Plus className="w-4 h-4" />
                         </button>
@@ -683,34 +943,30 @@ export function AdminPhotoManager({
                   </div>
                 </div>
 
-                {/* Action buttons */}
-                <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E5E7EB]">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() =>
-                      triggerUploadForTarget({ kind: 'service-main', serviceId: service.id })
-                    }
-                    className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-[#111215] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer"
-                  >
-                    {isBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="w-3.5 h-3.5" />
-                    )}
-                    Trocar foto
-                  </button>
+                {err && (
+                  <p className="text-xs font-medium text-red-600 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{err}</span>
+                  </p>
+                )}
+
+                {/* Card Action Bar */}
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E5E7EB]">
+                  {renderPrimaryConfirmButton(key, service.name, 'Escolher foto')}
 
                   <button
                     type="button"
                     disabled={isBusy}
                     onClick={() =>
-                      openCropForCurrentPhoto(
-                        { kind: 'service-main', serviceId: service.id },
-                        service.imageUrl
+                      openOptionalCropper(
+                        key,
+                        service.imageUrl,
+                        `Recortar · ${service.name}`,
+                        service.name,
+                        'square'
                       )
                     }
-                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
                   >
                     <Crop className="w-3.5 h-3.5" />
                     Recortar
@@ -719,10 +975,8 @@ export function AdminPhotoManager({
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() =>
-                      setGalleryTarget({ kind: 'service-main', serviceId: service.id })
-                    }
-                    className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
+                    onClick={() => setGalleryPickerKey(key)}
+                    className="min-h-[44px] px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-[#111215] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
                   >
                     <ImageIcon className="w-3.5 h-3.5" />
                     Galeria
@@ -738,21 +992,21 @@ export function AdminPhotoManager({
       <section className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden">
         <div className="p-4 sm:p-5 border-b border-[#F0F1F3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-base font-bold text-[#111215]">
+            <h3 className="font-display text-sm sm:text-base font-bold text-[#111215]">
               Sua Galeria na Nuvem
-            </h2>
+            </h3>
             <p className="text-xs text-[#71717A] mt-0.5">
-              Todas as fotos que você enviar ficam salvas aqui para reutilizar em qualquer corte.
+              Todas as fotos publicadas ficam guardadas aqui para reutilizar quando quiser.
             </p>
           </div>
 
           <button
             type="button"
-            disabled={busyKey === 'batch-upload'}
+            disabled={publishingKey === 'batch-upload'}
             onClick={() => batchUploadRef.current?.click()}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#111215] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#27272A] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#111215] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#27272A] disabled:opacity-60 whitespace-nowrap cursor-pointer"
           >
-            {busyKey === 'batch-upload' ? (
+            {publishingKey === 'batch-upload' ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Enviando fotos...
@@ -776,10 +1030,10 @@ export function AdminPhotoManager({
             <div className="py-8 text-center space-y-2 rounded-xl bg-[#FAFAFB] border border-dashed border-[#D4D4D8] px-4">
               <ImageIcon className="w-7 h-7 text-[#A1A1AA] mx-auto" />
               <p className="text-sm font-semibold text-[#111215]">
-                Nenhuma foto enviada ainda
+                Nenhuma foto salva na galeria ainda
               </p>
               <p className="text-xs text-[#71717A] max-w-sm mx-auto">
-                Envie fotos dos seus cortes pelo botão acima ou toque em &ldquo;Trocar foto&rdquo; em qualquer serviço.
+                Envie fotos pelo botão acima ou confirme a troca de foto em qualquer serviço.
               </p>
             </div>
           ) : (
@@ -802,12 +1056,12 @@ export function AdminPhotoManager({
                   </div>
                   <button
                     type="button"
-                    disabled={busyKey === photo.id}
+                    disabled={publishingKey === photo.id}
                     aria-label={`Excluir ${photo.label}`}
                     onClick={() => void handleDeleteCloudPhoto(photo.id)}
                     className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-red-600/90 hover:bg-red-700 text-white flex items-center justify-center shadow-sm cursor-pointer"
                   >
-                    {busyKey === photo.id ? (
+                    {publishingKey === photo.id ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
                     ) : (
                       <Trash2 className="w-3 h-3" />
@@ -820,13 +1074,39 @@ export function AdminPhotoManager({
         </div>
       </section>
 
-      {/* ==================== MODAL: PICK FROM GALLERY ==================== */}
-      {galleryTarget && (
+      {/* ==================== STICKY BATCH CONFIRM BAR (2+ STAGED PHOTOS) ==================== */}
+      {stagedCount > 1 && (
+        <div className="fixed bottom-0 inset-x-0 z-40 p-3.5 bg-gradient-to-t from-[#F4F5F7] via-[#F4F5F7]/95 to-transparent pointer-events-none">
+          <div className="max-w-xl mx-auto pointer-events-auto">
+            <button
+              type="button"
+              disabled={publishingKey !== null}
+              onClick={() => void handleConfirmAllStaged()}
+              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#111215] text-white text-sm font-bold shadow-xl shadow-black/25 flex items-center justify-center gap-2 hover:bg-[#27272A] active:scale-[0.98] disabled:opacity-60 transition-all cursor-pointer"
+            >
+              {publishingKey === 'batch-confirm' ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Publicando fotos no site...
+                </>
+              ) : (
+                <>
+                  <Check className="w-4 h-4" />
+                  Confirmar e publicar {stagedCount} fotos no site
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: PICK FROM GALLERY (STAGES FOR CONFIRMATION) ==================== */}
+      {galleryPickerKey && (
         <div
           className="fixed inset-0 z-[60] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
-          onClick={() => setGalleryTarget(null)}
+          onClick={() => setGalleryPickerKey(null)}
         >
           <div
             className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-[#E5E7EB] max-h-[88vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
@@ -835,17 +1115,17 @@ export function AdminPhotoManager({
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-base sm:text-lg font-bold text-[#111215]">
-                  Escolher foto da galeria
+                  Escolher da galeria · {getLabelForKey(galleryPickerKey)}
                 </h3>
                 <p className="text-xs text-[#71717A]">
-                  Toque em qualquer foto para aplicar imediatamente
+                  Toque em uma foto para pré-visualizar e depois confirme no botão preto
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setGalleryTarget(null)}
+                onClick={() => setGalleryPickerKey(null)}
                 aria-label="Fechar galeria"
-                className="w-9 h-9 rounded-full hover:bg-[#F4F5F7] flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 rounded-full hover:bg-[#F4F5F7] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -860,9 +1140,9 @@ export function AdminPhotoManager({
                 <button
                   type="button"
                   onClick={() => {
-                    const target = galleryTarget;
-                    setGalleryTarget(null);
-                    triggerUploadForTarget(target);
+                    const key = galleryPickerKey;
+                    setGalleryPickerKey(null);
+                    openDevicePicker({ kind: 'stage', key, label: getLabelForKey(key) });
                   }}
                   className="text-xs font-semibold text-[#111215] underline cursor-pointer"
                 >
@@ -880,8 +1160,10 @@ export function AdminPhotoManager({
                     <button
                       key={photo.id}
                       type="button"
-                      disabled={busyKey !== null}
-                      onClick={() => void handlePickFromGallery(photo.imageUrl)}
+                      onClick={() => {
+                        stagePhoto(galleryPickerKey, photo.imageUrl, photo.label);
+                        setGalleryPickerKey(null);
+                      }}
                       className="relative aspect-square rounded-xl overflow-hidden border-2 border-transparent hover:border-[#111215] transition-all cursor-pointer"
                     >
                       <img
@@ -906,8 +1188,10 @@ export function AdminPhotoManager({
                   <button
                     key={photo.url}
                     type="button"
-                    disabled={busyKey !== null}
-                    onClick={() => void handlePickFromGallery(photo.url)}
+                    onClick={() => {
+                      stagePhoto(galleryPickerKey, photo.url, photo.label);
+                      setGalleryPickerKey(null);
+                    }}
                     title={photo.label}
                     className="relative aspect-square rounded-xl overflow-hidden border-2 border-transparent hover:border-[#111215] transition-all cursor-pointer"
                   >
@@ -922,33 +1206,22 @@ export function AdminPhotoManager({
                 ))}
               </div>
             </div>
-
-            <div className="pt-1 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setGalleryTarget(null)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D4D4D8] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Check className="w-3.5 h-3.5" />
-                Fechar
-              </button>
-            </div>
           </div>
         </div>
       )}
 
-      {/* ==================== MODAL: VISUAL CROP / ZOOM / ROTATE EDITOR ==================== */}
-      {editorState && (
+      {/* ==================== OPTIONAL MODAL: CROP / ZOOM / ROTATE EDITOR ==================== */}
+      {cropSession && (
         <PhotoEditorModal
-          sourceUrl={editorState.sourceUrl}
-          title={getTargetMeta(editorState.target).title}
-          aspect={editorState.aspect}
-          circularPreview={editorState.circularPreview}
-          saving={savingEditor}
-          onCancel={() => {
-            if (!savingEditor) setEditorState(null);
+          sourceUrl={cropSession.sourceUrl}
+          title={cropSession.title}
+          aspect={cropSession.aspect}
+          circularPreview={cropSession.circularPreview}
+          onCancel={() => setCropSession(null)}
+          onConfirm={(compressedDataUrl) => {
+            stagePhoto(cropSession.key, compressedDataUrl, cropSession.label);
+            setCropSession(null);
           }}
-          onConfirm={handleConfirmEditedPhoto}
         />
       )}
     </div>

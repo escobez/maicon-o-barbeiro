@@ -54,6 +54,8 @@ import {
   removeAuthorizedAdminEmail,
   saveShopConfig,
   subscribeAdminBookingsForDate,
+  subscribePlansCatalog,
+  subscribeServicesCatalog,
   subscribeSlotsForDate,
   unblockAllBlockedForDate,
   unblockTimeSlot,
@@ -185,6 +187,12 @@ export function AdminPanel({
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [savingAdminEmail, setSavingAdminEmail] = useState(false);
 
+  // Full admin catalog (includes hidden services/plans without racing App.tsx's public active-only listener)
+  const [adminServices, setAdminServices] = useState<BarbershopService[]>(services);
+  const [adminServicesIsCustom, setAdminServicesIsCustom] = useState<boolean>(servicesIsCustom);
+  const [adminPlans, setAdminPlans] = useState<MonthlyPlan[]>(plans);
+  const [adminPlansIsCustom, setAdminPlansIsCustom] = useState<boolean>(plansIsCustom);
+
   // Track known booking IDs to play a subtle chime only when a new booking arrives live
   const knownBookingIdsRef = useRef<Set<string> | null>(null);
   const soundAlertsRef = useRef<boolean>(shopConfig.soundAlerts !== false);
@@ -246,7 +254,7 @@ export function AdminPanel({
     return () => unsub();
   }, []);
 
-  // Load authorized emails when authenticated
+  // Load authorized emails & full admin catalog (including hidden services/plans) when authenticated
   useEffect(() => {
     if (!authReady || !isAdminUser) return;
 
@@ -255,6 +263,28 @@ export function AdminPanel({
       .then(setAdminEmails)
       .catch(() => setAdminEmails([]))
       .finally(() => setLoadingEmails(false));
+
+    const unsubAdminServices = subscribeServicesCatalog(true, ({ items, isCustom }) => {
+      setAdminServices(items);
+      setAdminServicesIsCustom(isCustom);
+      onServicesUpdated(
+        items.filter((s) => s.active !== false),
+        isCustom
+      );
+    });
+    const unsubAdminPlans = subscribePlansCatalog(true, ({ items, isCustom }) => {
+      setAdminPlans(items);
+      setAdminPlansIsCustom(isCustom);
+      onPlansUpdated(
+        items.filter((p) => p.active !== false),
+        isCustom
+      );
+    });
+
+    return () => {
+      unsubAdminServices();
+      unsubAdminPlans();
+    };
   }, [authReady, isAdminUser]);
 
   // Subscribe to bookings and slots for the selected date when authenticated as admin
@@ -1035,10 +1065,18 @@ export function AdminPanel({
             {activeTab === 'fotos' && (
               <AdminPhotoManager
                 shopProfile={shopProfile}
-                services={services}
-                servicesIsCustom={servicesIsCustom}
+                services={adminServices}
+                servicesIsCustom={adminServicesIsCustom}
                 onProfileChanged={onProfileUpdated}
-                onServicesChanged={onServicesUpdated}
+                onServicesChanged={(next, isCustom) => {
+                  setAdminServices(next);
+                  setAdminServicesIsCustom(isCustom);
+                  onServicesUpdated(
+                    next.filter((s) => s.active !== false),
+                    isCustom
+                  );
+                }}
+                onBackToCatalog={onBackToCatalog}
                 onNotify={showToast}
               />
             )}
@@ -1047,29 +1085,57 @@ export function AdminPanel({
             {activeTab === 'catalogo' && (
               <AdminCatalogManager
                 mode="catalog"
-                services={services}
-                servicesIsCustom={servicesIsCustom}
-                plans={plans}
-                plansIsCustom={plansIsCustom}
+                services={adminServices}
+                servicesIsCustom={adminServicesIsCustom}
+                plans={adminPlans}
+                plansIsCustom={adminPlansIsCustom}
                 shopProfile={shopProfile}
-                onServicesChanged={onServicesUpdated}
-                onPlansChanged={onPlansUpdated}
+                onServicesChanged={(next, isCustom) => {
+                  setAdminServices(next);
+                  setAdminServicesIsCustom(isCustom);
+                  onServicesUpdated(
+                    next.filter((s) => s.active !== false),
+                    isCustom
+                  );
+                }}
+                onPlansChanged={(next, isCustom) => {
+                  setAdminPlans(next);
+                  setAdminPlansIsCustom(isCustom);
+                  onPlansUpdated(
+                    next.filter((p) => p.active !== false),
+                    isCustom
+                  );
+                }}
                 onProfileChanged={onProfileUpdated}
                 onNotify={showToast}
               />
             )}
 
-            {/* ==================== TAB 4: DADOS E FOTOS DA LOJA ==================== */}
+            {/* ==================== TAB 5: DADOS E FOTOS DA LOJA ==================== */}
             {activeTab === 'loja' && (
               <AdminCatalogManager
                 mode="profile"
-                services={services}
-                servicesIsCustom={servicesIsCustom}
-                plans={plans}
-                plansIsCustom={plansIsCustom}
+                services={adminServices}
+                servicesIsCustom={adminServicesIsCustom}
+                plans={adminPlans}
+                plansIsCustom={adminPlansIsCustom}
                 shopProfile={shopProfile}
-                onServicesChanged={onServicesUpdated}
-                onPlansChanged={onPlansUpdated}
+                onServicesChanged={(next, isCustom) => {
+                  setAdminServices(next);
+                  setAdminServicesIsCustom(isCustom);
+                  onServicesUpdated(
+                    next.filter((s) => s.active !== false),
+                    isCustom
+                  );
+                }}
+                onPlansChanged={(next, isCustom) => {
+                  setAdminPlans(next);
+                  setAdminPlansIsCustom(isCustom);
+                  onPlansUpdated(
+                    next.filter((p) => p.active !== false),
+                    isCustom
+                  );
+                }}
                 onProfileChanged={onProfileUpdated}
                 onNotify={showToast}
               />

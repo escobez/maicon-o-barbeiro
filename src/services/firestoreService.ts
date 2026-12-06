@@ -289,11 +289,18 @@ export async function saveServiceItem(service: BarbershopService): Promise<void>
   const path = `services/${service.id}`;
   try {
     const cleanPrimary = trimMediaField(service.imageUrl);
-    const nonDataExtras = service.galleryImages
-      .map(trimMediaField)
-      .filter((u) => u && u !== cleanPrimary && !u.startsWith('data:image/'))
-      .slice(0, 3);
-    const gallery = [cleanPrimary, ...nonDataExtras];
+    const uniqueExtras: string[] = [];
+    let totalBytes = cleanPrimary.length;
+    for (const raw of service.galleryImages) {
+      const candidate = trimMediaField(raw);
+      if (!candidate || candidate === cleanPrimary || uniqueExtras.includes(candidate)) continue;
+      // Keep the Firestore document safely below the 1 MB hard limit (max ~680 KB of image data)
+      if (totalBytes + candidate.length > 680_000) continue;
+      uniqueExtras.push(candidate);
+      totalBytes += candidate.length;
+      if (uniqueExtras.length >= 4) break;
+    }
+    const gallery = [cleanPrimary, ...uniqueExtras];
 
     const payload: Record<string, unknown> = {
       categoryId: service.categoryId,
@@ -840,7 +847,7 @@ function compressFileToDataUrl(file: File): Promise<string> {
           ? webp
           : canvas.toDataURL('image/jpeg', quality);
         best = candidate;
-        if (candidate.length <= 240_000) {
+        if (candidate.length <= 165_000) {
           resolve(candidate);
           return;
         }
@@ -861,6 +868,40 @@ function compressFileToDataUrl(file: File): Promise<string> {
 }
 
 /**
+ * Saves an already-edited/compressed data URL directly into Firestore `/galleryPhotos`.
+ */
+export async function uploadAdminPhotoDataUrl(
+  dataUrl: string,
+  customLabel?: string
+): Promise<GalleryPhotoRecord> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Faça login com sua conta Google autorizada para enviar fotos.');
+  }
+
+  const trimmed = dataUrl.trim();
+  if (!trimmed.startsWith('data:image/') || trimmed.length > 350_000) {
+    throw new Error('A imagem processada excedeu o limite permitido. Tente outra foto.');
+  }
+
+  const photoId = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const rawName = (customLabel || 'Foto editada').trim().slice(0, 80);
+  const label = rawName || 'Foto editada';
+
+  const path = `galleryPhotos/${photoId}`;
+  try {
+    await setDoc(doc(db, 'galleryPhotos', photoId), {
+      label,
+      imageUrl: trimmed,
+      createdAt: serverTimestamp(),
+    });
+    return { id: photoId, label, imageUrl: trimmed };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+/**
  * Compresses a browser File into a crisp lightweight WebP/JPEG and saves it
  * directly into Firestore `/galleryPhotos` so it persists across devices and works
  * on both Cloudflare Workers and AI Studio without requiring a Node server.
@@ -875,21 +916,8 @@ export async function uploadAdminPhoto(
   }
 
   const dataUrl = await compressFileToDataUrl(file);
-  const photoId = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const rawName = (customLabel || file.name.replace(/\.[^.]+$/, '') || 'Foto enviada')
     .trim()
     .slice(0, 80);
-  const label = rawName || 'Foto enviada';
-
-  const path = `galleryPhotos/${photoId}`;
-  try {
-    await setDoc(doc(db, 'galleryPhotos', photoId), {
-      label,
-      imageUrl: dataUrl,
-      createdAt: serverTimestamp(),
-    });
-    return { id: photoId, label, imageUrl: dataUrl };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  return uploadAdminPhotoDataUrl(dataUrl, rawName || 'Foto enviada');
 }

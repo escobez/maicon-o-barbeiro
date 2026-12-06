@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Crown,
   Edit3,
@@ -67,6 +68,7 @@ export function AdminCatalogManager({
   // Service editor state
   const [catFilter, setCatFilter] = useState<'all' | ServiceCategoryId>('all');
   const [editingService, setEditingService] = useState<BarbershopService | null>(null);
+  const [serviceModalError, setServiceModalError] = useState('');
   const [savingService, setSavingService] = useState(false);
   const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
 
@@ -79,6 +81,10 @@ export function AdminCatalogManager({
   const [draftProfile, setDraftProfile] = useState<ShopProfileData>(shopProfile);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileError, setProfileError] = useState('');
+
+  useEffect(() => {
+    setDraftProfile(shopProfile);
+  }, [shopProfile]);
 
   const ensureServicesSeeded = async () => {
     if (!servicesIsCustom) {
@@ -93,6 +99,7 @@ export function AdminCatalogManager({
   };
 
   const openNewService = () => {
+    setServiceModalError('');
     const nextOrder =
       services.reduce((max, s) => Math.max(max, s.sortOrder || 0), 0) + 1;
     setEditingService({
@@ -113,16 +120,17 @@ export function AdminCatalogManager({
 
   const handleSaveService = async () => {
     if (!editingService) return;
+    setServiceModalError('');
     if (editingService.name.trim().length < 2) {
-      onNotify('Informe o nome do serviço (mínimo 2 caracteres).');
+      setServiceModalError('Informe o nome do serviço (mínimo 2 caracteres).');
       return;
     }
     if (editingService.description.trim().length < 2) {
-      onNotify('Informe uma descrição curta para o serviço.');
+      setServiceModalError('Informe uma descrição curta para o serviço.');
       return;
     }
     if (!isSafeMediaUrl(editingService.imageUrl)) {
-      onNotify('Escolha uma foto válida para o serviço.');
+      setServiceModalError('Escolha uma foto válida para o serviço.');
       return;
     }
 
@@ -131,9 +139,10 @@ export function AdminCatalogManager({
       await ensureServicesSeeded();
       const id = editingService.id || slugifyId(editingService.name, 'svc');
       const gallery = editingService.galleryImages.filter(isSafeMediaUrl);
-      const normalizedGallery = gallery.includes(editingService.imageUrl)
-        ? gallery
-        : [editingService.imageUrl, ...gallery].slice(0, 6);
+      const normalizedGallery = [
+        editingService.imageUrl,
+        ...gallery.filter((g) => g !== editingService.imageUrl),
+      ].slice(0, 4);
 
       const finalService: BarbershopService = {
         ...editingService,
@@ -154,9 +163,14 @@ export function AdminCatalogManager({
 
       onServicesChanged(updatedList, true);
       setEditingService(null);
+      setServiceModalError('');
       onNotify(`Serviço "${finalService.name}" salvo com sucesso.`);
-    } catch {
-      onNotify('Não foi possível salvar o serviço. Verifique sua permissão.');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? 'Não foi possível salvar o serviço. Verifique sua conexão e permissão de administrador.'
+          : 'Não foi possível salvar o serviço. Verifique sua permissão.';
+      setServiceModalError(msg);
     } finally {
       setSavingService(false);
     }
@@ -504,12 +518,15 @@ export function AdminCatalogManager({
         <PhotoPickerField
           label="Logo Circular da Barbearia"
           value={draftProfile.logoImage}
+          aspect="square"
+          circularPreview
           onChange={(url) => setDraftProfile((p) => ({ ...p, logoImage: url }))}
         />
 
         <PhotoPickerField
           label="Foto de Capa do Cabeçalho"
           value={draftProfile.headerBgImage}
+          aspect="landscape"
           onChange={(url) => setDraftProfile((p) => ({ ...p, headerBgImage: url }))}
         />
 
@@ -656,7 +673,10 @@ export function AdminCatalogManager({
 
                 <button
                   type="button"
-                  onClick={() => setEditingService({ ...service })}
+                  onClick={() => {
+                    setServiceModalError('');
+                    setEditingService({ ...service });
+                  }}
                   className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#F4F5F7] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Edit3 className="w-3.5 h-3.5" />
@@ -935,6 +955,7 @@ export function AdminCatalogManager({
             <PhotoPickerField
               label="Foto Principal do Serviço"
               value={editingService.imageUrl}
+              aspect="square"
               onChange={(url) =>
                 setEditingService((s) =>
                   s
@@ -943,13 +964,84 @@ export function AdminCatalogManager({
                         imageUrl: url,
                         galleryImages: [
                           url,
-                          ...s.galleryImages.filter((g) => g !== url),
-                        ].slice(0, 6),
+                          ...s.galleryImages.filter((g) => g !== s.imageUrl && g !== url),
+                        ].slice(0, 4),
                       }
                     : s
                 )
               }
             />
+
+            {editingService.galleryImages.length > 1 && (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-semibold text-[#52525B]">
+                  Outras fotos exibidas neste serviço (toque no X para remover)
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {editingService.galleryImages.map((photoUrl, idx) => {
+                    const isMain = idx === 0 && photoUrl === editingService.imageUrl;
+                    return (
+                      <div key={`${photoUrl.slice(0, 32)}-${idx}`} className="relative">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingService((s) =>
+                              s
+                                ? {
+                                    ...s,
+                                    imageUrl: photoUrl,
+                                    galleryImages: [
+                                      photoUrl,
+                                      ...s.galleryImages.filter((g) => g !== photoUrl),
+                                    ],
+                                  }
+                                : s
+                            )
+                          }
+                          title={isMain ? 'Foto principal' : 'Definir como foto principal'}
+                          className={`w-12 h-12 rounded-lg overflow-hidden border-2 cursor-pointer ${
+                            isMain ? 'border-[#111215]' : 'border-[#D4D4D8]'
+                          }`}
+                        >
+                          <img
+                            src={photoUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover object-top"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Remover foto"
+                          onClick={() =>
+                            setEditingService((s) => {
+                              if (!s) return s;
+                              const next = s.galleryImages.filter((g) => g !== photoUrl);
+                              if (next.length === 0) return s;
+                              return {
+                                ...s,
+                                imageUrl: next[0],
+                                galleryImages: next,
+                              };
+                            })
+                          }
+                          className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-red-600 text-white flex items-center justify-center hover:bg-red-700 cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {serviceModalError && (
+              <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{serviceModalError}</span>
+              </div>
+            )}
 
             <div className="pt-2 flex gap-2.5">
               <button

@@ -16,6 +16,7 @@ import {
   Bell,
   BellOff,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -73,6 +74,7 @@ import {
   type ShopConfigData,
 } from '../utils/scheduling';
 import { AdminCatalogManager } from './AdminCatalogManager';
+import { AdminPhotoManager } from './AdminPhotoManager';
 
 interface AdminPanelProps {
   shopProfile: ShopProfileData;
@@ -88,7 +90,7 @@ interface AdminPanelProps {
   onBackToCatalog: () => void;
 }
 
-type AdminTab = 'agenda' | 'bloqueios' | 'catalogo' | 'loja' | 'config';
+type AdminTab = 'agenda' | 'bloqueios' | 'fotos' | 'catalogo' | 'loja' | 'config';
 
 const STATUS_META: Record<
   BookingStatus,
@@ -643,15 +645,15 @@ export function AdminPanel({
           </div>
         ) : (
           <div className="space-y-6">
-            {/* Feedback Toast Banner */}
+            {/* Feedback Toast Banner (always visible above modals) */}
             <AnimatePresence>
               {feedbackMsg && (
                 <motion.div
-                  initial={{ opacity: 0, y: -8 }}
+                  initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
+                  exit={{ opacity: 0, y: 12 }}
                   transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                  className="rounded-xl bg-[#111215] text-white px-4 py-3 text-sm font-medium flex items-center gap-2 shadow-md"
+                  className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[80] w-[calc(100%-2rem)] max-w-md rounded-xl bg-[#111215] text-white px-4 py-3 text-sm font-medium flex items-center gap-2 shadow-xl border border-white/10"
                 >
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>{feedbackMsg}</span>
@@ -671,6 +673,7 @@ export function AdminPanel({
                     [
                       { id: 'agenda', label: 'Agenda', icon: Calendar },
                       { id: 'bloqueios', label: 'Bloqueios', icon: Ban },
+                      { id: 'fotos', label: 'Fotos', icon: Camera },
                       { id: 'catalogo', label: 'Serviços & Planos', icon: Scissors },
                       { id: 'loja', label: 'Dados da Loja', icon: Store },
                       { id: 'config', label: 'Configurações', icon: Settings },
@@ -1028,7 +1031,19 @@ export function AdminPanel({
               </section>
             )}
 
-            {/* ==================== TAB 3: SERVIÇOS & PLANOS ==================== */}
+            {/* ==================== TAB 3: EDITOR DE FOTOS ==================== */}
+            {activeTab === 'fotos' && (
+              <AdminPhotoManager
+                shopProfile={shopProfile}
+                services={services}
+                servicesIsCustom={servicesIsCustom}
+                onProfileChanged={onProfileUpdated}
+                onServicesChanged={onServicesUpdated}
+                onNotify={showToast}
+              />
+            )}
+
+            {/* ==================== TAB 4: SERVIÇOS & PLANOS ==================== */}
             {activeTab === 'catalogo' && (
               <AdminCatalogManager
                 mode="catalog"

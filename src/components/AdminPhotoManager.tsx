@@ -123,9 +123,7 @@ export function AdminPhotoManager({
   }, []);
 
   const ensureServicesSeeded = async () => {
-    if (!servicesIsCustom) {
-      await seedDefaultServicesToFirestore();
-    }
+    await seedDefaultServicesToFirestore();
   };
 
   const markPublishedBriefly = (key: string) => {

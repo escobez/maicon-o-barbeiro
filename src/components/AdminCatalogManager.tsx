@@ -68,14 +68,19 @@ export function AdminCatalogManager({
   // Service editor state
   const [catFilter, setCatFilter] = useState<'all' | ServiceCategoryId>('all');
   const [editingService, setEditingService] = useState<BarbershopService | null>(null);
+  const [servicePriceText, setServicePriceText] = useState('');
+  const [serviceOriginalPriceText, setServiceOriginalPriceText] = useState('');
   const [serviceModalError, setServiceModalError] = useState('');
   const [savingService, setSavingService] = useState(false);
   const [deletingServiceId, setDeletingServiceId] = useState<string | null>(null);
 
   // Plan editor state
   const [editingPlan, setEditingPlan] = useState<MonthlyPlan | null>(null);
+  const [planPriceText, setPlanPriceText] = useState('');
   const [planFeaturesText, setPlanFeaturesText] = useState('');
+  const [planModalError, setPlanModalError] = useState('');
   const [savingPlan, setSavingPlan] = useState(false);
+  const [deletingPlanId, setDeletingPlanId] = useState<string | null>(null);
 
   // Shop Profile editor state
   const [draftProfile, setDraftProfile] = useState<ShopProfileData>(shopProfile);
@@ -86,22 +91,28 @@ export function AdminCatalogManager({
     setDraftProfile(shopProfile);
   }, [shopProfile]);
 
+  const parsePriceInput = (raw: string): number | null => {
+    const cleaned = raw.trim().replace(',', '.');
+    if (!cleaned) return null;
+    const val = Number(cleaned);
+    if (!Number.isFinite(val) || val < 0 || val > 5000) return null;
+    return Math.round(val * 100) / 100;
+  };
+
   const ensureServicesSeeded = async () => {
-    if (!servicesIsCustom) {
-      await seedDefaultServicesToFirestore();
-    }
+    await seedDefaultServicesToFirestore();
   };
 
   const ensurePlansSeeded = async () => {
-    if (!plansIsCustom) {
-      await seedDefaultPlansToFirestore();
-    }
+    await seedDefaultPlansToFirestore();
   };
 
   const openNewService = () => {
     setServiceModalError('');
     const nextOrder =
       services.reduce((max, s) => Math.max(max, s.sortOrder || 0), 0) + 1;
+    setServicePriceText('40');
+    setServiceOriginalPriceText('');
     setEditingService({
       id: '',
       categoryId: catFilter === 'all' ? 'cortes' : catFilter,
@@ -109,6 +120,8 @@ export function AdminCatalogManager({
       description: '',
       includedNote: '',
       priceReais: 40,
+      originalPriceReais: undefined,
+      promoLabel: '',
       durationMin: 45,
       imageUrl: '/assets/aistudio/foto1_47aa8cee.jpeg',
       galleryImages: ['/assets/aistudio/foto1_47aa8cee.jpeg'],
@@ -133,6 +146,20 @@ export function AdminCatalogManager({
       setServiceModalError('Escolha uma foto válida para o serviço.');
       return;
     }
+    const parsedPrice = parsePriceInput(servicePriceText);
+    if (parsedPrice === null) {
+      setServiceModalError('Informe um valor válido entre R$ 0 e R$ 5.000.');
+      return;
+    }
+    let parsedOriginalPrice: number | undefined = undefined;
+    if (serviceOriginalPriceText.trim().length > 0) {
+      const candidate = parsePriceInput(serviceOriginalPriceText);
+      if (candidate === null || candidate <= 0) {
+        setServiceModalError('O preço riscado (anterior) deve ser um valor válido maior que R$ 0.');
+        return;
+      }
+      parsedOriginalPrice = candidate;
+    }
 
     setSavingService(true);
     try {
@@ -150,6 +177,9 @@ export function AdminCatalogManager({
         name: editingService.name.trim(),
         description: editingService.description.trim(),
         includedNote: editingService.includedNote?.trim() || undefined,
+        priceReais: parsedPrice,
+        originalPriceReais: parsedOriginalPrice,
+        promoLabel: editingService.promoLabel?.trim().slice(0, 30) || undefined,
         galleryImages: normalizedGallery,
       };
 
@@ -218,7 +248,9 @@ export function AdminCatalogManager({
 
   // --- Plans handlers ---
   const openNewPlan = () => {
+    setPlanModalError('');
     const nextOrder = plans.reduce((max, p) => Math.max(max, p.sortOrder || 0), 0) + 1;
+    setPlanPriceText('100');
     setEditingPlan({
       id: '',
       name: '',
@@ -237,14 +269,22 @@ export function AdminCatalogManager({
   };
 
   const openEditPlan = (plan: MonthlyPlan) => {
+    setPlanModalError('');
+    setPlanPriceText(String(plan.priceReais));
     setEditingPlan({ ...plan });
     setPlanFeaturesText(plan.features.join('\n'));
   };
 
   const handleSavePlan = async () => {
     if (!editingPlan) return;
+    setPlanModalError('');
     if (editingPlan.name.trim().length < 2) {
-      onNotify('Informe o nome do plano mensal.');
+      setPlanModalError('Informe o nome do plano mensal.');
+      return;
+    }
+    const parsedPrice = parsePriceInput(planPriceText);
+    if (parsedPrice === null) {
+      setPlanModalError('Informe um valor mensal válido entre R$ 0 e R$ 5.000.');
       return;
     }
     const features = planFeaturesText
@@ -253,7 +293,7 @@ export function AdminCatalogManager({
       .filter((l) => l.length > 0)
       .slice(0, 8);
     if (features.length === 0) {
-      onNotify('Adicione pelo menos 1 benefício para o plano.');
+      setPlanModalError('Adicione pelo menos 1 benefício para o plano.');
       return;
     }
 
@@ -261,12 +301,14 @@ export function AdminCatalogManager({
     try {
       await ensurePlansSeeded();
       const id = editingPlan.id || slugifyId(editingPlan.name, 'plan');
+      const cleanDesc = editingPlan.description.trim();
       const finalPlan: MonthlyPlan = {
         ...editingPlan,
         id,
         name: editingPlan.name.trim(),
         subtitle: editingPlan.subtitle.trim() || 'Plano Mensal',
-        description: editingPlan.description.trim() || 'Assinatura mensal da barbearia.',
+        priceReais: parsedPrice,
+        description: cleanDesc.length >= 2 ? cleanDesc : 'Assinatura mensal da barbearia.',
         features,
       };
       await savePlanItem(finalPlan);
@@ -277,9 +319,10 @@ export function AdminCatalogManager({
       updated.sort((a, b) => a.sortOrder - b.sortOrder);
       onPlansChanged(updated, true);
       setEditingPlan(null);
+      setPlanModalError('');
       onNotify(`Plano "${finalPlan.name}" salvo com sucesso.`);
     } catch {
-      onNotify('Erro ao salvar plano mensal.');
+      setPlanModalError('Não foi possível salvar o plano. Verifique sua conexão e permissão.');
     } finally {
       setSavingPlan(false);
     }
@@ -294,6 +337,7 @@ export function AdminCatalogManager({
         plans.filter((p) => p.id !== plan.id),
         true
       );
+      setDeletingPlanId(null);
       onNotify(`Plano "${plan.name}" removido.`);
     } catch {
       onNotify('Erro ao remover plano.');
@@ -356,7 +400,21 @@ export function AdminCatalogManager({
           </div>
           <button
             type="button"
-            onClick={() => setDraftProfile(DEFAULT_SHOP_PROFILE)}
+            onClick={() =>
+              setDraftProfile((prev) => ({
+                ...DEFAULT_SHOP_PROFILE,
+                paymentMethods: prev.paymentMethods,
+                shopPolicies: prev.shopPolicies,
+                cortesTitle: prev.cortesTitle,
+                cortesSubtitle: prev.cortesSubtitle,
+                adicionaisTitle: prev.adicionaisTitle,
+                adicionaisSubtitle: prev.adicionaisSubtitle,
+                tratamentosTitle: prev.tratamentosTitle,
+                tratamentosSubtitle: prev.tratamentosSubtitle,
+                planosTitle: prev.planosTitle,
+                planosSubtitle: prev.planosSubtitle,
+              }))
+            }
             className="text-xs font-semibold text-[#52525B] hover:text-[#111215] inline-flex items-center gap-1 self-start cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -644,8 +702,24 @@ export function AdminCatalogManager({
                   <p className="text-xs text-[#71717A] line-clamp-1">
                     {service.description}
                   </p>
-                  <p className="mt-1 text-xs font-mono tabular-nums font-semibold text-[#111215]">
-                    {formatCurrency(service.priceReais)} · {formatDuration(service.durationMin)}
+                  <p className="mt-1 text-xs font-mono tabular-nums font-semibold text-[#111215] flex flex-wrap items-center gap-x-1.5">
+                    {service.originalPriceReais !== undefined &&
+                      service.originalPriceReais > service.priceReais && (
+                        <span className="line-through text-[#71717A] font-normal">
+                          {formatCurrency(service.originalPriceReais)}
+                        </span>
+                      )}
+                    <span>{formatCurrency(service.priceReais)}</span>
+                    <span className="text-[#A1A1AA]">·</span>
+                    <span>{formatDuration(service.durationMin)}</span>
+                    {service.promoLabel && (
+                      <>
+                        <span className="text-[#A1A1AA]">·</span>
+                        <span className="font-sans text-amber-700 font-semibold">
+                          {service.promoLabel}
+                        </span>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>
@@ -675,6 +749,10 @@ export function AdminCatalogManager({
                   type="button"
                   onClick={() => {
                     setServiceModalError('');
+                    setServicePriceText(String(service.priceReais));
+                    setServiceOriginalPriceText(
+                      service.originalPriceReais ? String(service.originalPriceReais) : ''
+                    );
                     setEditingService({ ...service });
                   }}
                   className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#F4F5F7] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center gap-1 cursor-pointer"
@@ -785,15 +863,35 @@ export function AdminCatalogManager({
                   <Edit3 className="w-3.5 h-3.5" />
                   Editar
                 </button>
-                <button
-                  type="button"
-                  disabled={savingPlan}
-                  onClick={() => void handleDeletePlan(plan)}
-                  className="min-h-[36px] px-3 py-1.5 rounded-lg border border-red-200 text-red-600 text-xs font-semibold inline-flex items-center justify-center gap-1 hover:bg-red-50 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Excluir
-                </button>
+                {deletingPlanId === plan.id ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={savingPlan}
+                      onClick={() => void handleDeletePlan(plan)}
+                      className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Confirmar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeletingPlanId(null)}
+                      className="min-h-[36px] px-2 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-xs text-[#52525B] cursor-pointer"
+                    >
+                      Não
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingPlan}
+                    onClick={() => setDeletingPlanId(plan.id)}
+                    className="min-h-[36px] px-3 py-1.5 rounded-lg border border-red-200 text-red-600 text-xs font-semibold inline-flex items-center justify-center gap-1 hover:bg-red-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Excluir
+                  </button>
+                )}
               </div>
             </div>
           ))}
@@ -868,16 +966,14 @@ export function AdminCatalogManager({
                   Valor (R$)
                 </label>
                 <input
-                  type="number"
-                  min={0}
-                  max={5000}
-                  step="1"
-                  value={editingService.priceReais}
-                  onChange={(e) =>
-                    setEditingService((s) =>
-                      s ? { ...s, priceReais: Number(e.target.value) } : s
-                    )
-                  }
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="40"
+                  value={servicePriceText}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/[^0-9.,]/g, '');
+                    setServicePriceText(next);
+                  }}
                   className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm"
                 />
               </div>
@@ -918,6 +1014,74 @@ export function AdminCatalogManager({
                   className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm"
                 />
               </div>
+            </div>
+
+            {/* Optional Promotional Strikethrough Price & Label */}
+            <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-3.5 space-y-2.5">
+              <p className="text-xs font-semibold text-[#111215]">
+                Promoção / Preço riscado{' '}
+                <span className="font-normal text-[#71717A]">(opcional)</span>
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-[#52525B] mb-1">
+                    Preço anterior riscado (R$)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Ex: 45 (vazio = sem riscado)"
+                    value={serviceOriginalPriceText}
+                    onChange={(e) => {
+                      const next = e.target.value.replace(/[^0-9.,]/g, '');
+                      setServiceOriginalPriceText(next);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white font-mono tabular-nums text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[#52525B] mb-1">
+                    Destaque curto (até 30 letras)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={30}
+                    placeholder="Ex: Promoção, Oferta, Novo valor"
+                    value={editingService.promoLabel ?? ''}
+                    onChange={(e) =>
+                      setEditingService((s) => (s ? { ...s, promoLabel: e.target.value } : s))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-[#D4D4D8] bg-white text-sm"
+                  />
+                </div>
+              </div>
+              {(() => {
+                const cur = parsePriceInput(servicePriceText);
+                const orig = parsePriceInput(serviceOriginalPriceText);
+                if (cur !== null && orig !== null && orig > cur) {
+                  return (
+                    <p className="text-[11px] text-[#52525B]">
+                      Na vitrine aparecerá:{' '}
+                      <span className="font-mono tabular-nums line-through text-[#71717A]">
+                        {formatCurrency(orig)}
+                      </span>{' '}
+                      <span className="font-mono tabular-nums font-bold text-[#111215]">
+                        {formatCurrency(cur)}
+                      </span>
+                      {editingService.promoLabel?.trim() && (
+                        <>
+                          {' '}
+                          ·{' '}
+                          <span className="font-semibold text-amber-700">
+                            {editingService.promoLabel.trim()}
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  );
+                }
+                return null;
+              })()}
             </div>
 
             <div>
@@ -1136,15 +1300,14 @@ export function AdminCatalogManager({
                   Valor mensal (R$)
                 </label>
                 <input
-                  type="number"
-                  min={0}
-                  max={5000}
-                  value={editingPlan.priceReais}
-                  onChange={(e) =>
-                    setEditingPlan((p) =>
-                      p ? { ...p, priceReais: Number(e.target.value) } : p
-                    )
-                  }
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="100"
+                  value={planPriceText}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/[^0-9.,]/g, '');
+                    setPlanPriceText(next);
+                  }}
                   className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] font-mono tabular-nums text-sm"
                 />
               </div>
@@ -1192,6 +1355,13 @@ export function AdminCatalogManager({
                 className="w-full px-3 py-2 rounded-xl border border-[#D4D4D8] text-sm resize-none"
               />
             </div>
+
+            {planModalError && (
+              <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{planModalError}</span>
+              </div>
+            )}
 
             <div className="pt-2 flex gap-2.5">
               <button

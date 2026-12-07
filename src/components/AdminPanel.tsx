@@ -24,6 +24,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Megaphone,
   MessageCircle,
   Save,
   Scissors,
@@ -71,12 +72,14 @@ import {
   getAllDayTimeSlots,
   makeSlotId,
   parseIsoDate,
+  timeToMinutes,
   toIsoDate,
   WEEKDAY_NAMES_SHORT,
   type ShopConfigData,
 } from '../utils/scheduling';
 import { AdminCatalogManager } from './AdminCatalogManager';
 import { AdminPhotoManager } from './AdminPhotoManager';
+import { AdminSiteCustomizer } from './AdminSiteCustomizer';
 
 interface AdminPanelProps {
   shopProfile: ShopProfileData;
@@ -92,7 +95,14 @@ interface AdminPanelProps {
   onBackToCatalog: () => void;
 }
 
-type AdminTab = 'agenda' | 'bloqueios' | 'fotos' | 'catalogo' | 'loja' | 'config';
+type AdminTab =
+  | 'agenda'
+  | 'bloqueios'
+  | 'personalizar'
+  | 'fotos'
+  | 'catalogo'
+  | 'loja'
+  | 'config';
 type AgendaScope = 'upcoming' | 'all' | 'day';
 
 function formatShortBrDate(isoDate: string): string {
@@ -210,6 +220,15 @@ export function AdminPanel({
   // Track known booking IDs to play a subtle chime only when a new booking arrives live
   const knownBookingIdsRef = useRef<Set<string> | null>(null);
   const soundAlertsRef = useRef<boolean>(shopConfig.soundAlerts !== false);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setDraftConfig(shopConfig);
@@ -351,9 +370,13 @@ export function AdminPanel({
   }, [authReady, isAdminUser, selectedDate]);
 
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setFeedbackMsg(msg);
-    window.setTimeout(() => {
-      setFeedbackMsg((curr) => (curr === msg ? '' : curr));
+    toastTimerRef.current = window.setTimeout(() => {
+      setFeedbackMsg('');
+      toastTimerRef.current = null;
     }, 3800);
   };
 
@@ -556,6 +579,10 @@ export function AdminPanel({
   const handleSaveConfig = async () => {
     if (draftConfig.openDays.length === 0) {
       showToast('Selecione ao menos 1 dia de funcionamento.');
+      return;
+    }
+    if (timeToMinutes(draftConfig.openHour) >= timeToMinutes(draftConfig.closeHour)) {
+      showToast('O horário de fechamento precisa ser depois da abertura.');
       return;
     }
     setSavingConfig(true);
@@ -771,6 +798,7 @@ export function AdminPanel({
                     [
                       { id: 'agenda', label: 'Agenda', icon: Calendar },
                       { id: 'bloqueios', label: 'Bloqueios', icon: Ban },
+                      { id: 'personalizar', label: 'Personalizar Site', icon: Megaphone },
                       { id: 'fotos', label: 'Fotos', icon: Camera },
                       { id: 'catalogo', label: 'Serviços & Planos', icon: Scissors },
                       { id: 'loja', label: 'Dados da Loja', icon: Store },
@@ -1236,7 +1264,18 @@ export function AdminPanel({
               </section>
             )}
 
-            {/* ==================== TAB 3: EDITOR DE FOTOS ==================== */}
+            {/* ==================== TAB 3: PERSONALIZAR SITE ==================== */}
+            {activeTab === 'personalizar' && (
+              <AdminSiteCustomizer
+                shopConfig={shopConfig}
+                shopProfile={shopProfile}
+                onConfigUpdated={onConfigUpdated}
+                onProfileUpdated={onProfileUpdated}
+                onNotify={showToast}
+              />
+            )}
+
+            {/* ==================== TAB 4: EDITOR DE FOTOS ==================== */}
             {activeTab === 'fotos' && (
               <AdminPhotoManager
                 shopProfile={shopProfile}
@@ -1423,25 +1462,23 @@ export function AdminPanel({
                     </div>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="cfg-notice"
-                      className="block text-sm font-semibold text-[#111215] mb-1.5"
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB]">
+                    <div>
+                      <p className="text-sm font-semibold text-[#111215]">
+                        Faixa de aviso, textos das seções e rodapé
+                      </p>
+                      <p className="text-xs text-[#71717A]">
+                        Edite promoções, avisos de reajuste, feriados, pagamentos e regras em Personalizar Site.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('personalizar')}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-center cursor-pointer"
                     >
-                      Aviso no topo da vitrine{' '}
-                      <span className="font-normal text-[#71717A]">(opcional)</span>
-                    </label>
-                    <input
-                      id="cfg-notice"
-                      type="text"
-                      maxLength={200}
-                      placeholder="Ex: Feriado sexta-feira: atendimento especial das 09h às 15h"
-                      value={draftConfig.notice ?? ''}
-                      onChange={(e) =>
-                        setDraftConfig((p) => ({ ...p, notice: e.target.value }))
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215]"
-                    />
+                      <Megaphone className="w-3.5 h-3.5" />
+                      Personalizar Site
+                    </button>
                   </div>
 
                   <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] cursor-pointer">

@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   query,
@@ -28,6 +29,7 @@ import {
   DEFAULT_SHOP_CONFIG,
   makeSlotId,
   normalizePhoneDigits,
+  type NoticeTone,
   type ShopConfigData,
 } from '../utils/scheduling';
 
@@ -114,8 +116,18 @@ export function saveLocalClientProfile(profile: {
   }
 }
 
+function parseNoticeTone(val: unknown): NoticeTone {
+  if (val === 'promo' || val === 'price' || val === 'holiday' || val === 'info') {
+    return val;
+  }
+  return 'info';
+}
+
 // --- Shop Config ---
 function parseShopConfigDoc(data: Record<string, unknown>): ShopConfigData {
+  const notice = typeof data.notice === 'string' ? data.notice : '';
+  const noticeEnabled =
+    typeof data.noticeEnabled === 'boolean' ? data.noticeEnabled : notice.trim().length > 0;
   return {
     openDays:
       Array.isArray(data.openDays) && data.openDays.length > 0
@@ -128,7 +140,10 @@ function parseShopConfigDoc(data: Record<string, unknown>): ShopConfigData {
       typeof data.slotIntervalMin === 'number'
         ? data.slotIntervalMin
         : DEFAULT_SHOP_CONFIG.slotIntervalMin,
-    notice: typeof data.notice === 'string' ? data.notice : '',
+    notice,
+    noticeEnabled,
+    noticeTone: parseNoticeTone(data.noticeTone),
+    noticeLabel: typeof data.noticeLabel === 'string' ? data.noticeLabel : '',
     soundAlerts:
       typeof data.soundAlerts === 'boolean' ? data.soundAlerts : DEFAULT_SHOP_CONFIG.soundAlerts,
   };
@@ -164,17 +179,22 @@ export function subscribeShopConfig(onData: (config: ShopConfigData) => void): U
 export async function saveShopConfig(config: ShopConfigData): Promise<void> {
   const path = 'shopConfig/main';
   try {
+    const cleanNotice = (config.notice ?? '').trim().slice(0, 200);
+    const cleanLabel = (config.noticeLabel ?? '').trim().slice(0, 30);
+    const tone = parseNoticeTone(config.noticeTone);
+
     const payload: Record<string, unknown> = {
       openDays: config.openDays.slice(0, 7),
       openHour: config.openHour.slice(0, 5),
       closeHour: config.closeHour.slice(0, 5),
       slotIntervalMin: config.slotIntervalMin,
+      notice: cleanNotice,
+      noticeEnabled: Boolean(config.noticeEnabled) && cleanNotice.length > 0,
+      noticeTone: tone,
+      noticeLabel: cleanLabel,
       soundAlerts: config.soundAlerts !== false,
       updatedAt: serverTimestamp(),
     };
-    if (config.notice && config.notice.trim()) {
-      payload.notice = config.notice.trim().slice(0, 200);
-    }
     await setDoc(doc(db, 'shopConfig', 'main'), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -211,6 +231,44 @@ function parseShopProfileDoc(d: Record<string, unknown>): ShopProfileData {
     logoImage: typeof d.logoImage === 'string' ? d.logoImage : DEFAULT_SHOP_PROFILE.logoImage,
     headerBgImage:
       typeof d.headerBgImage === 'string' ? d.headerBgImage : DEFAULT_SHOP_PROFILE.headerBgImage,
+    paymentMethods:
+      typeof d.paymentMethods === 'string'
+        ? d.paymentMethods
+        : DEFAULT_SHOP_PROFILE.paymentMethods,
+    shopPolicies:
+      typeof d.shopPolicies === 'string' ? d.shopPolicies : DEFAULT_SHOP_PROFILE.shopPolicies,
+    cortesTitle:
+      typeof d.cortesTitle === 'string' && d.cortesTitle.trim()
+        ? d.cortesTitle
+        : DEFAULT_SHOP_PROFILE.cortesTitle,
+    cortesSubtitle:
+      typeof d.cortesSubtitle === 'string' && d.cortesSubtitle.trim()
+        ? d.cortesSubtitle
+        : DEFAULT_SHOP_PROFILE.cortesSubtitle,
+    adicionaisTitle:
+      typeof d.adicionaisTitle === 'string' && d.adicionaisTitle.trim()
+        ? d.adicionaisTitle
+        : DEFAULT_SHOP_PROFILE.adicionaisTitle,
+    adicionaisSubtitle:
+      typeof d.adicionaisSubtitle === 'string' && d.adicionaisSubtitle.trim()
+        ? d.adicionaisSubtitle
+        : DEFAULT_SHOP_PROFILE.adicionaisSubtitle,
+    tratamentosTitle:
+      typeof d.tratamentosTitle === 'string' && d.tratamentosTitle.trim()
+        ? d.tratamentosTitle
+        : DEFAULT_SHOP_PROFILE.tratamentosTitle,
+    tratamentosSubtitle:
+      typeof d.tratamentosSubtitle === 'string' && d.tratamentosSubtitle.trim()
+        ? d.tratamentosSubtitle
+        : DEFAULT_SHOP_PROFILE.tratamentosSubtitle,
+    planosTitle:
+      typeof d.planosTitle === 'string' && d.planosTitle.trim()
+        ? d.planosTitle
+        : DEFAULT_SHOP_PROFILE.planosTitle,
+    planosSubtitle:
+      typeof d.planosSubtitle === 'string' && d.planosSubtitle.trim()
+        ? d.planosSubtitle
+        : DEFAULT_SHOP_PROFILE.planosSubtitle,
   };
 }
 
@@ -267,6 +325,16 @@ export async function saveShopProfile(profile: ShopProfileData): Promise<void> {
       instagramUrl: profile.instagramUrl.trim().slice(0, 500),
       logoImage: trimMediaField(profile.logoImage),
       headerBgImage: trimMediaField(profile.headerBgImage),
+      paymentMethods: (profile.paymentMethods ?? '').trim().slice(0, 160),
+      shopPolicies: (profile.shopPolicies ?? '').trim().slice(0, 240),
+      cortesTitle: (profile.cortesTitle ?? '').trim().slice(0, 80),
+      cortesSubtitle: (profile.cortesSubtitle ?? '').trim().slice(0, 160),
+      adicionaisTitle: (profile.adicionaisTitle ?? '').trim().slice(0, 80),
+      adicionaisSubtitle: (profile.adicionaisSubtitle ?? '').trim().slice(0, 160),
+      tratamentosTitle: (profile.tratamentosTitle ?? '').trim().slice(0, 80),
+      tratamentosSubtitle: (profile.tratamentosSubtitle ?? '').trim().slice(0, 160),
+      planosTitle: (profile.planosTitle ?? '').trim().slice(0, 80),
+      planosSubtitle: (profile.planosSubtitle ?? '').trim().slice(0, 160),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -288,6 +356,10 @@ function parseServiceDoc(id: string, data: Record<string, unknown>): BarbershopS
     Array.isArray(data.galleryImages) && data.galleryImages.length > 0
       ? data.galleryImages.map(String)
       : [imageUrl];
+  const rawOriginal =
+    typeof data.originalPriceReais === 'number' && Number.isFinite(data.originalPriceReais)
+      ? data.originalPriceReais
+      : undefined;
   return {
     id,
     categoryId: cat,
@@ -295,6 +367,11 @@ function parseServiceDoc(id: string, data: Record<string, unknown>): BarbershopS
     description: String(data.description ?? ''),
     includedNote: typeof data.includedNote === 'string' ? data.includedNote : undefined,
     priceReais: Number(data.priceReais ?? 0),
+    originalPriceReais: rawOriginal && rawOriginal > 0 ? rawOriginal : undefined,
+    promoLabel:
+      typeof data.promoLabel === 'string' && data.promoLabel.trim()
+        ? data.promoLabel.trim()
+        : undefined,
     durationMin: Number(data.durationMin ?? 30),
     imageUrl,
     galleryImages: gallery,
@@ -337,6 +414,8 @@ export function subscribeServicesCatalog(
     q,
     (snap) => {
       if (snap.empty) {
+        // Never overwrite UI/state with defaults if this is just an empty local cache before server sync
+        if (snap.metadata.fromCache) return;
         onData({ items: DEFAULT_SERVICES, isCustom: false });
         return;
       }
@@ -368,23 +447,39 @@ export async function saveServiceItem(service: BarbershopService): Promise<void>
     }
     const gallery = [cleanPrimary, ...uniqueExtras];
 
+    const rawPrice = Number(service.priceReais);
+    const safePrice = Number.isFinite(rawPrice) ? Math.round(Math.max(0, Math.min(5000, rawPrice)) * 100) / 100 : 0;
+    const rawDuration = Number(service.durationMin);
+    const safeDuration = Number.isFinite(rawDuration) ? Math.max(5, Math.min(360, Math.round(rawDuration))) : 30;
+    const rawOrder = Number(service.sortOrder ?? 1);
+    const safeOrder = Number.isFinite(rawOrder) ? Math.max(0, Math.min(1000, Math.round(rawOrder))) : 1;
+
     const payload: Record<string, unknown> = {
       categoryId: service.categoryId,
       name: service.name.trim().slice(0, 80),
       description: service.description.trim().slice(0, 260),
-      priceReais: Math.max(0, Math.min(5000, Number(service.priceReais))),
-      durationMin: Math.max(5, Math.min(360, Math.round(Number(service.durationMin)))),
+      priceReais: safePrice,
+      durationMin: safeDuration,
       imageUrl: cleanPrimary,
       galleryImages: gallery,
       featured: Boolean(service.featured),
       active: service.active !== false,
-      sortOrder: Math.max(0, Math.min(1000, Math.round(Number(service.sortOrder ?? 1)))),
+      sortOrder: safeOrder,
       updatedAt: serverTimestamp(),
     };
     if (service.includedNote && service.includedNote.trim()) {
       payload.includedNote = service.includedNote.trim().slice(0, 160);
     }
+    const rawOriginalPrice =
+      service.originalPriceReais !== undefined ? Number(service.originalPriceReais) : NaN;
+    if (Number.isFinite(rawOriginalPrice) && rawOriginalPrice > 0 && rawOriginalPrice <= 5000) {
+      payload.originalPriceReais = Math.round(rawOriginalPrice * 100) / 100;
+    }
+    if (service.promoLabel && service.promoLabel.trim()) {
+      payload.promoLabel = service.promoLabel.trim().slice(0, 30);
+    }
     await setDoc(doc(db, 'services', service.id), payload);
+    servicesConfirmedInCloud = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -399,9 +494,30 @@ export async function deleteServiceItem(serviceId: string): Promise<void> {
   }
 }
 
+let servicesConfirmedInCloud = false;
+
+/**
+ * Non-destructive one-time initializer for `/services`.
+ * Always verifies directly against the Firestore server first and NEVER overwrites
+ * existing documents — preventing custom cut prices or photos from ever resetting.
+ */
 export async function seedDefaultServicesToFirestore(): Promise<void> {
+  if (servicesConfirmedInCloud) return;
   const path = 'services';
   try {
+    const checkQuery = query(collection(db, 'services'), limit(1));
+    let existingSnap;
+    try {
+      existingSnap = await getDocsFromServer(checkQuery);
+    } catch {
+      existingSnap = await getDocs(checkQuery);
+    }
+
+    if (!existingSnap.empty) {
+      servicesConfirmedInCloud = true;
+      return;
+    }
+
     const batch = writeBatch(db);
     for (const s of DEFAULT_SERVICES) {
       const payload: Record<string, unknown> = {
@@ -421,6 +537,7 @@ export async function seedDefaultServicesToFirestore(): Promise<void> {
       batch.set(doc(db, 'services', s.id), payload);
     }
     await batch.commit();
+    servicesConfirmedInCloud = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -475,6 +592,7 @@ export function subscribePlansCatalog(
     q,
     (snap) => {
       if (snap.empty) {
+        if (snap.metadata.fromCache) return;
         onData({ items: DEFAULT_MONTHLY_PLANS, isCustom: false });
         return;
       }
@@ -496,18 +614,24 @@ export async function savePlanItem(plan: MonthlyPlan): Promise<void> {
       .map((f) => f.trim().slice(0, 140))
       .filter((f) => f.length > 0)
       .slice(0, 8);
+    const rawPrice = Number(plan.priceReais);
+    const safePrice = Number.isFinite(rawPrice) ? Math.round(Math.max(0, Math.min(5000, rawPrice)) * 100) / 100 : 0;
+    const rawOrder = Number(plan.sortOrder ?? 1);
+    const safeOrder = Number.isFinite(rawOrder) ? Math.max(0, Math.min(1000, Math.round(rawOrder))) : 1;
+
     await setDoc(doc(db, 'plans', plan.id), {
       name: plan.name.trim().slice(0, 80),
       subtitle: plan.subtitle.trim().slice(0, 60),
-      priceReais: Math.max(0, Math.min(5000, Number(plan.priceReais))),
+      priceReais: safePrice,
       billingCycle: plan.billingCycle.trim().slice(0, 20) || '/mês',
       description: plan.description.trim().slice(0, 240),
       features: cleanFeatures.length > 0 ? cleanFeatures : ['Corte masculino incluso'],
       featured: Boolean(plan.featured),
       active: plan.active !== false,
-      sortOrder: Math.max(0, Math.min(1000, Math.round(Number(plan.sortOrder ?? 1)))),
+      sortOrder: safeOrder,
       updatedAt: serverTimestamp(),
     });
+    plansConfirmedInCloud = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -522,9 +646,30 @@ export async function deletePlanItem(planId: string): Promise<void> {
   }
 }
 
+let plansConfirmedInCloud = false;
+
+/**
+ * Non-destructive one-time initializer for `/plans`.
+ * Always verifies directly against the Firestore server first and NEVER overwrites
+ * existing monthly plans.
+ */
 export async function seedDefaultPlansToFirestore(): Promise<void> {
+  if (plansConfirmedInCloud) return;
   const path = 'plans';
   try {
+    const checkQuery = query(collection(db, 'plans'), limit(1));
+    let existingSnap;
+    try {
+      existingSnap = await getDocsFromServer(checkQuery);
+    } catch {
+      existingSnap = await getDocs(checkQuery);
+    }
+
+    if (!existingSnap.empty) {
+      plansConfirmedInCloud = true;
+      return;
+    }
+
     const batch = writeBatch(db);
     for (const p of DEFAULT_MONTHLY_PLANS) {
       batch.set(doc(db, 'plans', p.id), {
@@ -541,6 +686,7 @@ export async function seedDefaultPlansToFirestore(): Promise<void> {
       });
     }
     await batch.commit();
+    plansConfirmedInCloud = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

@@ -4,8 +4,10 @@ import {
   Calendar,
   Check,
   Clock,
+  CreditCard,
   Crown,
   Eye,
+  Info,
   Instagram,
   Lock,
   MapPin,
@@ -20,6 +22,9 @@ import {
   formatCurrency,
   formatCurrencyCompact,
   formatDuration,
+  getResolvedCategoryMeta,
+  getResolvedPlansMeta,
+  isSafeExternalUrl,
   SERVICE_CATEGORIES,
   type BarbershopService,
   type MonthlyPlan,
@@ -29,9 +34,11 @@ import {
 import {
   buildPlanWhatsAppUrl,
   getLiveOpenStatus,
+  isNoticeBannerVisible,
   WEEKDAY_NAMES_SHORT,
   type ShopConfigData,
 } from '../utils/scheduling';
+import { NoticeBannerStrip } from './NoticeBannerStrip';
 import { ServiceDetailModal } from './ServiceDetailModal';
 import { ServiceImage } from './ServiceImage';
 
@@ -126,9 +133,20 @@ export function CatalogView({
   };
 
   const whatsappDirectHref = `https://wa.me/${shopProfile.whatsappNumber.replace(/\D/g, '')}`;
+  const showNoticeStrip = isNoticeBannerVisible(shopConfig);
+  const plansMeta = useMemo(() => getResolvedPlansMeta(shopProfile), [shopProfile]);
 
   return (
     <div className="min-h-screen bg-[#F4F5F7] pb-28 lg:pb-14">
+      {/* Compact Non-Sticky Top Notice Strip */}
+      {showNoticeStrip && shopConfig.notice && (
+        <NoticeBannerStrip
+          tone={shopConfig.noticeTone}
+          label={shopConfig.noticeLabel}
+          text={shopConfig.notice}
+        />
+      )}
+
       {/* Dark Atmospheric Barbershop Header */}
       <header className="relative bg-[#111215] text-white overflow-hidden">
         <div className="absolute inset-0">
@@ -155,17 +173,23 @@ export function CatalogView({
             </a>
 
             <div className="flex items-center gap-2 shrink-0">
-              {shopProfile.instagramHandle && (
-                <a
-                  href={shopProfile.instagramUrl || '#'}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap"
-                >
-                  <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{shopProfile.instagramHandle}</span>
-                </a>
-              )}
+              {shopProfile.instagramHandle &&
+                (isSafeExternalUrl(shopProfile.instagramUrl) ? (
+                  <a
+                    href={shopProfile.instagramUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 hover:text-white transition-colors whitespace-nowrap"
+                  >
+                    <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{shopProfile.instagramHandle}</span>
+                  </a>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <Instagram className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{shopProfile.instagramHandle}</span>
+                  </span>
+                ))}
               <button
                 type="button"
                 onClick={onOpenAdmin}
@@ -207,12 +231,6 @@ export function CatalogView({
 
       {/* Main Content Container */}
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-3 relative z-10">
-        {shopConfig.notice && shopConfig.notice.trim().length > 0 && (
-          <div className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-950 flex items-center gap-2.5">
-            <Clock className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
-            <span>{shopConfig.notice}</span>
-          </div>
-        )}
 
         {/* Interactive Filter Tabs */}
         <div className="mb-5 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -224,11 +242,41 @@ export function CatalogView({
             {(
               [
                 { id: 'todos', label: 'Todos' },
-                { id: 'cortes', label: 'Cortes & Combos' },
-                { id: 'adicionais', label: 'Barba & Adicionais' },
-                { id: 'tratamentos', label: 'Alisamento & Botox' },
+                {
+                  id: 'cortes',
+                  label:
+                    shopProfile.cortesTitle.trim() &&
+                    shopProfile.cortesTitle.trim() !== 'Cortes de Cabelo e Combos'
+                      ? shopProfile.cortesTitle.trim()
+                      : 'Cortes & Combos',
+                },
+                {
+                  id: 'adicionais',
+                  label:
+                    shopProfile.adicionaisTitle.trim() &&
+                    shopProfile.adicionaisTitle.trim() !== 'Barba e Adicionais'
+                      ? shopProfile.adicionaisTitle.trim()
+                      : 'Barba & Adicionais',
+                },
+                {
+                  id: 'tratamentos',
+                  label:
+                    shopProfile.tratamentosTitle.trim() &&
+                    shopProfile.tratamentosTitle.trim() !== 'Alisamento & Botox Capilar'
+                      ? shopProfile.tratamentosTitle.trim()
+                      : 'Alisamento & Botox',
+                },
                 ...(activePlans.length > 0
-                  ? [{ id: 'planos' as FilterTab, label: 'Planos Mensais' }]
+                  ? [
+                      {
+                        id: 'planos' as FilterTab,
+                        label:
+                          shopProfile.planosTitle.trim() &&
+                          shopProfile.planosTitle.trim() !== 'Planos Mensais Ilimitados'
+                            ? shopProfile.planosTitle.trim()
+                            : 'Planos Mensais',
+                      },
+                    ]
                   : []),
               ] as { id: FilterTab; label: string }[]
             ).map((tab) => {
@@ -275,6 +323,7 @@ export function CatalogView({
               >
             {visibleCategories.map((category) => {
               const items = activeServices.filter((s) => s.categoryId === category.id);
+              const catMeta = getResolvedCategoryMeta(category.id, shopProfile);
               return (
                 <section
                   key={category.id}
@@ -288,10 +337,10 @@ export function CatalogView({
                         id={`cat-${category.id}`}
                         className="font-display text-sm sm:text-base font-bold text-[#111215] tracking-tight"
                       >
-                        {category.title}
+                        {catMeta.title}
                       </h2>
                     </div>
-                    <p className="mt-0.5 text-xs text-[#71717A]">{category.subtitle}</p>
+                    <p className="mt-0.5 text-xs text-[#71717A]">{catMeta.subtitle}</p>
                   </div>
 
                   <div className="divide-y divide-[#F0F1F3]">
@@ -333,7 +382,13 @@ export function CatalogView({
                             <p className="mt-0.5 text-xs sm:text-sm text-[#52525B] line-clamp-2 leading-snug">
                               {service.description}
                             </p>
-                            <div className="mt-2 flex items-center gap-2 text-xs sm:text-sm">
+                            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
+                              {service.originalPriceReais !== undefined &&
+                                service.originalPriceReais > service.priceReais && (
+                                  <span className="font-mono tabular-nums text-xs text-[#71717A] line-through">
+                                    {formatCurrencyCompact(service.originalPriceReais)}
+                                  </span>
+                                )}
                               <span className="font-mono tabular-nums font-semibold text-[#111215]">
                                 {formatCurrencyCompact(service.priceReais)}
                               </span>
@@ -344,6 +399,16 @@ export function CatalogView({
                                 <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                                 {formatDuration(service.durationMin)}
                               </span>
+                              {service.promoLabel && (
+                                <>
+                                  <span className="text-[#D4D4D8]" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <span className="text-xs font-semibold text-amber-700">
+                                    {service.promoLabel}
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </div>
 
@@ -390,12 +455,10 @@ export function CatalogView({
                       id="cat-planos"
                       className="font-display text-sm sm:text-base font-bold text-[#111215] tracking-tight"
                     >
-                      Planos Mensais Ilimitados
+                      {plansMeta.title}
                     </h2>
                   </div>
-                  <p className="mt-0.5 text-xs text-[#71717A]">
-                    Mantenha o degradê sempre alinhado o mês inteiro com economia
-                  </p>
+                  <p className="mt-0.5 text-xs text-[#71717A]">{plansMeta.subtitle}</p>
                 </div>
 
                 <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -502,6 +565,24 @@ export function CatalogView({
                 <Clock className="w-4 h-4 text-[#111215] shrink-0" aria-hidden="true" />
                 <span>{openDaysLabel}</span>
               </p>
+              {shopProfile.paymentMethods.trim() && (
+                <p className="flex items-start gap-2.5 text-xs sm:text-sm">
+                  <CreditCard
+                    className="w-4 h-4 text-[#111215] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    <strong className="font-semibold text-[#111215]">Pagamentos:</strong>{' '}
+                    {shopProfile.paymentMethods}
+                  </span>
+                </p>
+              )}
+              {shopProfile.shopPolicies.trim() && (
+                <p className="flex items-start gap-2.5 text-xs text-[#52525B] pt-1 border-t border-[#F0F1F3]">
+                  <Info className="w-4 h-4 text-[#52525B] shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{shopProfile.shopPolicies}</span>
+                </p>
+              )}
               <div className="pt-1 flex gap-2.5">
                 <a
                   href={shopProfile.mapsDirectUrl}
@@ -607,6 +688,24 @@ export function CatalogView({
                   <Clock className="w-4 h-4 text-[#111215] shrink-0" aria-hidden="true" />
                   <span>{openDaysLabel}</span>
                 </p>
+                {shopProfile.paymentMethods.trim() && (
+                  <p className="flex items-start gap-2">
+                    <CreditCard
+                      className="w-4 h-4 text-[#111215] shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      <strong className="font-semibold text-[#111215]">Pagamentos:</strong>{' '}
+                      {shopProfile.paymentMethods}
+                    </span>
+                  </p>
+                )}
+                {shopProfile.shopPolicies.trim() && (
+                  <p className="flex items-start gap-2 pt-2 border-t border-[#F0F1F3] text-[#52525B] leading-relaxed">
+                    <Info className="w-4 h-4 text-[#52525B] shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{shopProfile.shopPolicies}</span>
+                  </p>
+                )}
               </div>
               <div className="pt-2 flex gap-2">
                 <a

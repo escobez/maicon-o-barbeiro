@@ -108,7 +108,13 @@ export function ServiceDetailModal({
               >
                 {service.name}
               </h3>
-              <div className="mt-1 flex items-center gap-2 text-sm text-[#52525B]">
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-[#52525B]">
+                {service.originalPriceReais !== undefined &&
+                  service.originalPriceReais > service.priceReais && (
+                    <span className="font-mono tabular-nums text-xs text-[#71717A] line-through">
+                      {formatCurrency(service.originalPriceReais)}
+                    </span>
+                  )}
                 <span className="font-mono tabular-nums font-semibold text-[#111215]">
                   {formatCurrency(service.priceReais)}
                 </span>
@@ -117,6 +123,14 @@ export function ServiceDetailModal({
                   <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                   {formatDuration(service.durationMin)}
                 </span>
+                {service.promoLabel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-xs font-semibold text-amber-700">
+                      {service.promoLabel}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>

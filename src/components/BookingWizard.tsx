@@ -22,6 +22,7 @@ import {
 import {
   formatCurrency,
   formatDuration,
+  getResolvedCategoryMeta,
   SERVICE_CATEGORIES,
   type BarbershopService,
   type ShopProfileData,
@@ -124,10 +125,22 @@ export function BookingWizard({
   const [selectedDate, setSelectedDate] = useState<string>(() =>
     getNextOpenDateIso(new Date(), shopConfig)
   );
+  const [hasManuallyPickedDate, setHasManuallyPickedDate] = useState<boolean>(false);
   const [selectedTime, setSelectedTime] = useState<string>('');
   const [occupiedSlots, setOccupiedSlots] = useState<SlotRecord[]>([]);
   const [loadingSlots, setLoadingSlots] = useState<boolean>(true);
   const [slotNotice, setSlotNotice] = useState<string>('');
+
+  // If shopConfig loads asynchronously from Firestore and marks the initial date closed, advance to next open date
+  useEffect(() => {
+    if (!hasManuallyPickedDate && !isDateOpen(selectedDate, shopConfig)) {
+      const nextOpen = getNextOpenDateIso(new Date(), shopConfig);
+      if (nextOpen !== selectedDate) {
+        setSelectedDate(nextOpen);
+        setSelectedTime('');
+      }
+    }
+  }, [hasManuallyPickedDate, selectedDate, shopConfig]);
 
   // Client form state
   const [customerPhone, setCustomerPhone] = useState<string>('');
@@ -273,12 +286,27 @@ export function BookingWizard({
       setShowServicePicker(true);
       return;
     }
+    if (selectedServices.length > 10 || totalDuration > 360) {
+      setFormError(
+        'Selecione até 10 serviços (máximo de 6 horas por agendamento). Para pacotes maiores, fale direto no WhatsApp.'
+      );
+      return;
+    }
     if (!dayIsOpen) {
       setFormError('A barbearia não funciona neste dia. Escolha outra data.');
       return;
     }
     if (!selectedTime || !availableTimeSlots.includes(selectedTime)) {
       setFormError('Escolha um horário disponível para continuar.');
+      return;
+    }
+
+    const durationNeeded = Math.max(shopConfig.slotIntervalMin, totalDuration);
+    const requiredTimes = getRequiredSlotTimes(selectedTime, durationNeeded, shopConfig);
+    if (requiredTimes.length > 12) {
+      setFormError(
+        'A combinação de serviços excede o limite de horários seguidos. Remova um item ou agende pelo WhatsApp.'
+      );
       return;
     }
 
@@ -294,9 +322,6 @@ export function BookingWizard({
 
     setSubmitting(true);
     try {
-      const durationNeeded = Math.max(shopConfig.slotIntervalMin, totalDuration);
-      const requiredTimes = getRequiredSlotTimes(selectedTime, durationNeeded, shopConfig);
-
       const created = await createAtomicBooking({
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
@@ -340,10 +365,17 @@ export function BookingWizard({
 
       // Immediately launch WhatsApp with the filled booking form
       openWhatsAppLink(waUrl);
-    } catch {
-      setFormError(
-        'Esse horário acabou de ser preenchido por outro cliente. Escolha outro horário livre.'
-      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('offline') || msg.includes('network') || msg.includes('unavailable')) {
+        setFormError(
+          'Sem conexão com a internet no momento. Verifique o sinal e tente novamente.'
+        );
+      } else {
+        setFormError(
+          'Esse horário acabou de ser preenchido por outro cliente. Escolha outro horário livre.'
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -608,10 +640,11 @@ export function BookingWizard({
                   {SERVICE_CATEGORIES.map((category) => {
                     const items = activeServices.filter((s) => s.categoryId === category.id);
                     if (items.length === 0) return null;
+                    const catMeta = getResolvedCategoryMeta(category.id, shopProfile);
                     return (
                       <div key={category.id} className="space-y-2">
                         <p className="text-xs font-semibold text-[#52525B]">
-                          {category.title}
+                          {catMeta.title}
                         </p>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           {items.map((svc) => {
@@ -636,6 +669,12 @@ export function BookingWizard({
                                       checked ? 'text-white/75' : 'text-[#71717A]'
                                     }`}
                                   >
+                                    {svc.originalPriceReais !== undefined &&
+                                      svc.originalPriceReais > svc.priceReais && (
+                                        <span className="line-through opacity-75 mr-1">
+                                          {formatCurrency(svc.originalPriceReais)}
+                                        </span>
+                                      )}
                                     {formatCurrency(svc.priceReais)} ·{' '}
                                     {formatDuration(svc.durationMin)}
                                   </p>
@@ -682,6 +721,7 @@ export function BookingWizard({
                     value={selectedDate}
                     onChange={(e) => {
                       if (e.target.value) {
+                        setHasManuallyPickedDate(true);
                         setSelectedDate(e.target.value);
                         setSelectedTime('');
                         setFormError('');
@@ -704,6 +744,7 @@ export function BookingWizard({
                       key={iso}
                       type="button"
                       onClick={() => {
+                        setHasManuallyPickedDate(true);
                         setSelectedDate(iso);
                         setSelectedTime('');
                         setFormError('');

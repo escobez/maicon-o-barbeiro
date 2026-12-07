@@ -1,11 +1,16 @@
 import { DEFAULT_SHOP_PROFILE, type ShopProfileData } from '../data/catalog';
 
+export type NoticeTone = 'promo' | 'price' | 'holiday' | 'info';
+
 export interface ShopConfigData {
   openDays: number[];
   openHour: string;
   closeHour: string;
   slotIntervalMin: number;
   notice?: string;
+  noticeEnabled?: boolean;
+  noticeTone?: NoticeTone;
+  noticeLabel?: string;
   soundAlerts?: boolean;
 }
 
@@ -15,8 +20,110 @@ export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
   closeHour: '20:00',
   slotIntervalMin: 30,
   notice: '',
+  noticeEnabled: false,
+  noticeTone: 'info',
+  noticeLabel: '',
   soundAlerts: true,
 };
+
+export interface NoticeToneVisual {
+  id: NoticeTone;
+  name: string;
+  defaultLabel: string;
+  description: string;
+  barClass: string;
+  labelClass: string;
+  iconClass: string;
+  swatchClass: string;
+}
+
+export const NOTICE_TONE_META: Record<NoticeTone, NoticeToneVisual> = {
+  promo: {
+    id: 'promo',
+    name: 'Promoção',
+    defaultLabel: 'Promoção',
+    description: 'Ofertas, combos com desconto e campanhas',
+    barClass: 'bg-[#FEF3C7] text-[#78350F] border-b border-[#F59E0B]/35',
+    labelClass: 'text-[#92400E] font-bold',
+    iconClass: 'text-[#B45309]',
+    swatchClass: 'bg-[#D97706]',
+  },
+  price: {
+    id: 'price',
+    name: 'Reajuste / Valores',
+    defaultLabel: 'Aviso de Valores',
+    description: 'Atualização de tabela ou mudança de preço',
+    barClass: 'bg-[#FFEDD5] text-[#7C2D12] border-b border-[#EA580C]/30',
+    labelClass: 'text-[#9A3412] font-bold',
+    iconClass: 'text-[#C2410C]',
+    swatchClass: 'bg-[#EA580C]',
+  },
+  holiday: {
+    id: 'holiday',
+    name: 'Feriado / Horário',
+    defaultLabel: 'Horário Especial',
+    description: 'Feriados, domingos ou horário reduzido',
+    barClass: 'bg-[#E0F2FE] text-[#0C4A6E] border-b border-[#0284C7]/25',
+    labelClass: 'text-[#075985] font-bold',
+    iconClass: 'text-[#0369A1]',
+    swatchClass: 'bg-[#0284C7]',
+  },
+  info: {
+    id: 'info',
+    name: 'Aviso Geral',
+    defaultLabel: 'Aviso',
+    description: 'Comunicados gerais, recesso ou recados',
+    barClass: 'bg-[#18181B] text-white border-b border-white/10',
+    labelClass: 'text-amber-300 font-bold',
+    iconClass: 'text-amber-300',
+    swatchClass: 'bg-[#18181B]',
+  },
+};
+
+export interface NoticePreset {
+  id: string;
+  title: string;
+  tone: NoticeTone;
+  label: string;
+  text: string;
+}
+
+export const NOTICE_PRESETS: NoticePreset[] = [
+  {
+    id: 'promo-combo',
+    title: 'Promoção de corte',
+    tone: 'promo',
+    label: 'Promoção',
+    text: 'Promoção especial: Corte + Barba de R$ 65 por R$ 55 nesta semana!',
+  },
+  {
+    id: 'reajuste-corte',
+    title: 'Reajuste de valor',
+    tone: 'price',
+    label: 'Novo valor',
+    text: 'A partir do próximo mês, o corte passa de R$ 40 para R$ 45. Agradecemos a preferência!',
+  },
+  {
+    id: 'feriado-reduzido',
+    title: 'Feriado / horário reduzido',
+    tone: 'holiday',
+    label: 'Horário especial',
+    text: 'Feriado e domingo atendimento reduzido — garanta seu horário antecipado.',
+  },
+  {
+    id: 'recesso',
+    title: 'Recesso / fechado',
+    tone: 'info',
+    label: 'Comunicado',
+    text: 'Estaremos fechados no feriado e retornamos normalmente no dia seguinte às 09h.',
+  },
+];
+
+export function isNoticeBannerVisible(config: ShopConfigData): boolean {
+  const hasText = Boolean(config.notice && config.notice.trim().length > 0);
+  if (!hasText) return false;
+  return config.noticeEnabled !== false;
+}
 
 export const WEEKDAY_NAMES_FULL = [
   'Domingo',
@@ -251,7 +358,8 @@ export function buildPlanWhatsAppUrl(
   priceReais: number,
   profile: ShopProfileData = DEFAULT_SHOP_PROFILE
 ): string {
-  const text = `Olá ${profile.barberName}! Tenho interesse em assinar o *${planName}* (R$ ${priceReais},00/mês) da ${profile.brandName}. Pode me passar os detalhes?`;
+  const formattedPrice = priceReais.toFixed(2).replace('.', ',');
+  const text = `Olá ${profile.barberName}! Tenho interesse em assinar o *${planName}* (R$ ${formattedPrice}/mês) da ${profile.brandName}. Pode me passar os detalhes?`;
   const cleanNumber = profile.whatsappNumber.replace(/\D/g, '') || DEFAULT_SHOP_PROFILE.whatsappNumber;
   return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`;
 }
@@ -265,7 +373,7 @@ export function buildClientWhatsAppUrl(
   profile: ShopProfileData = DEFAULT_SHOP_PROFILE
 ): string {
   const digits = normalizePhoneDigits(phone);
-  const fullNumber = digits.startsWith('55') ? digits : `55${digits}`;
+  const fullNumber = digits.startsWith('55') && digits.length >= 12 ? digits : `55${digits}`;
   const dateShort = formatDateShortPt(dateIso);
   const text = [
     `${customerName}, seu horário marcado na ${profile.brandName} está confirmado!`,

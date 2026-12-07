@@ -7,6 +7,8 @@ export interface BarbershopService {
   description: string;
   includedNote?: string;
   priceReais: number;
+  originalPriceReais?: number;
+  promoLabel?: string;
   durationMin: number;
   imageUrl: string;
   galleryImages: string[];
@@ -48,6 +50,16 @@ export interface ShopProfileData {
   instagramUrl: string;
   logoImage: string;
   headerBgImage: string;
+  paymentMethods: string;
+  shopPolicies: string;
+  cortesTitle: string;
+  cortesSubtitle: string;
+  adicionaisTitle: string;
+  adicionaisSubtitle: string;
+  tratamentosTitle: string;
+  tratamentosSubtitle: string;
+  planosTitle: string;
+  planosSubtitle: string;
 }
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'chrisawsamz2026@gmail.com';
@@ -77,6 +89,17 @@ export const DEFAULT_SHOP_PROFILE: ShopProfileData = {
   instagramUrl: 'https://www.instagram.com/maicondouglas092?knvt=ZDNlZDc0MzIxNw==',
   logoImage: '/assets/aistudio/image_e0fe84d5.png',
   headerBgImage: '/assets/aistudio/foto7_47ff6b70.jpeg',
+  paymentMethods: 'Pix, Cartão de Crédito/Débito e Dinheiro',
+  shopPolicies:
+    'Tolerância de 10 min de atraso · Em caso de imprevisto, avise pelo WhatsApp.',
+  cortesTitle: 'Cortes de Cabelo e Combos',
+  cortesSubtitle: 'Acabamento (pezinho) e sobrancelha já inclusos em todos os cortes',
+  adicionaisTitle: 'Barba e Adicionais',
+  adicionaisSubtitle: 'Complete seu visual com barba na navalha, pigmentação ou penteado',
+  tratamentosTitle: 'Alisamento & Botox Capilar',
+  tratamentosSubtitle: 'Redução de volume, controle de frizz e hidratação profunda',
+  planosTitle: 'Planos Mensais Ilimitados',
+  planosSubtitle: 'Mantenha o degradê sempre alinhado o mês inteiro com economia',
 };
 
 export const BUILT_IN_GALLERY_PHOTOS: { label: string; url: string }[] = [
@@ -107,6 +130,38 @@ export const SERVICE_CATEGORIES: ServiceCategory[] = [
     subtitle: 'Redução de volume, controle de frizz e hidratação profunda',
   },
 ];
+
+export function getResolvedCategoryMeta(
+  categoryId: ServiceCategoryId,
+  profile: ShopProfileData
+): { title: string; subtitle: string } {
+  if (categoryId === 'cortes') {
+    return {
+      title: profile.cortesTitle?.trim() || DEFAULT_SHOP_PROFILE.cortesTitle,
+      subtitle: profile.cortesSubtitle?.trim() || DEFAULT_SHOP_PROFILE.cortesSubtitle,
+    };
+  }
+  if (categoryId === 'adicionais') {
+    return {
+      title: profile.adicionaisTitle?.trim() || DEFAULT_SHOP_PROFILE.adicionaisTitle,
+      subtitle: profile.adicionaisSubtitle?.trim() || DEFAULT_SHOP_PROFILE.adicionaisSubtitle,
+    };
+  }
+  return {
+    title: profile.tratamentosTitle?.trim() || DEFAULT_SHOP_PROFILE.tratamentosTitle,
+    subtitle: profile.tratamentosSubtitle?.trim() || DEFAULT_SHOP_PROFILE.tratamentosSubtitle,
+  };
+}
+
+export function getResolvedPlansMeta(profile: ShopProfileData): {
+  title: string;
+  subtitle: string;
+} {
+  return {
+    title: profile.planosTitle?.trim() || DEFAULT_SHOP_PROFILE.planosTitle,
+    subtitle: profile.planosSubtitle?.trim() || DEFAULT_SHOP_PROFILE.planosSubtitle,
+  };
+}
 
 export const DEFAULT_SERVICES: BarbershopService[] = [
   {

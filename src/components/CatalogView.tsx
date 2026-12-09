@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Calendar,
@@ -16,6 +16,7 @@ import {
   Scissors,
   Sparkles,
   Trash2,
+  UserRound,
   Wind,
 } from 'lucide-react';
 import {
@@ -53,7 +54,7 @@ interface CatalogViewProps {
   onOpenAdmin: () => void;
 }
 
-type FilterTab = 'todos' | ServiceCategoryId | 'planos';
+type FilterTab = 'todos' | ServiceCategoryId | 'planos' | 'sobre';
 
 export function CatalogView({
   shopProfile,
@@ -109,8 +110,18 @@ export function CatalogView({
     return `${sorted.map((d) => WEEKDAY_NAMES_SHORT[d]).join(', ')} · ${shopConfig.openHour} às ${shopConfig.closeHour}`;
   }, [shopConfig]);
 
+  const showAboutSection =
+    shopProfile.aboutEnabled &&
+    (shopProfile.aboutStory.trim().length > 0 || shopProfile.aboutQuote.trim().length > 0);
+
+  useEffect(() => {
+    if (activeFilter === 'sobre' && !showAboutSection) {
+      setActiveFilter('todos');
+    }
+  }, [activeFilter, showAboutSection]);
+
   const visibleCategories = useMemo(() => {
-    if (activeFilter === 'planos') return [];
+    if (activeFilter === 'planos' || activeFilter === 'sobre') return [];
     const base =
       activeFilter === 'todos'
         ? SERVICE_CATEGORIES
@@ -120,6 +131,18 @@ export function CatalogView({
 
   const showPlans =
     activePlans.length > 0 && (activeFilter === 'todos' || activeFilter === 'planos');
+
+  const showAboutCard =
+    showAboutSection && (activeFilter === 'todos' || activeFilter === 'sobre');
+
+  const aboutParagraphs = useMemo(
+    () =>
+      shopProfile.aboutStory
+        .split(/\n+/)
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0),
+    [shopProfile.aboutStory]
+  );
 
   const getCategoryIcon = (catId: ServiceCategoryId) => {
     switch (catId) {
@@ -275,6 +298,14 @@ export function CatalogView({
                           shopProfile.planosTitle.trim() !== 'Planos Mensais Ilimitados'
                             ? shopProfile.planosTitle.trim()
                             : 'Planos Mensais',
+                      },
+                    ]
+                  : []),
+                ...(showAboutSection
+                  ? [
+                      {
+                        id: 'sobre' as FilterTab,
+                        label: shopProfile.aboutTitle.trim() || 'Quem Somos',
                       },
                     ]
                   : []),
@@ -546,6 +577,96 @@ export function CatalogView({
                       </a>
                     </div>
                   ))}
+                </div>
+              </section>
+            )}
+
+            {/* Editorial "Quem Somos" Section */}
+            {showAboutCard && (
+              <section
+                aria-labelledby="cat-sobre"
+                className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs overflow-hidden"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-12 items-stretch">
+                  {shopProfile.aboutImageUrl.trim() && (
+                    <div className="sm:col-span-5 bg-[#18181B]">
+                      <ServiceImage
+                        src={shopProfile.aboutImageUrl}
+                        alt={`${shopProfile.barberName} — ${shopProfile.brandName}`}
+                        className="w-full aspect-[4/3] sm:aspect-auto sm:h-full sm:min-h-[280px]"
+                        imgClassName="w-full h-full object-cover object-top"
+                      />
+                    </div>
+                  )}
+
+                  <div
+                    className={`${
+                      shopProfile.aboutImageUrl.trim() ? 'sm:col-span-7' : 'sm:col-span-12'
+                    } p-5 sm:p-6 flex flex-col justify-between gap-4`}
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <UserRound
+                          className="w-4 h-4 text-[#111215] shrink-0"
+                          aria-hidden="true"
+                        />
+                        <h2
+                          id="cat-sobre"
+                          className="font-display text-lg sm:text-xl font-bold text-[#111215] tracking-tight [text-wrap:balance]"
+                        >
+                          {shopProfile.aboutTitle.trim() || 'Quem Somos'}
+                        </h2>
+                      </div>
+
+                      {shopProfile.aboutExperienceHighlight.trim() && (
+                        <p className="mt-1 text-xs font-medium text-[#52525B]">
+                          {shopProfile.aboutExperienceHighlight.trim()}
+                        </p>
+                      )}
+
+                      {aboutParagraphs.length > 0 && (
+                        <div className="mt-3.5 space-y-2.5">
+                          {aboutParagraphs.map((paragraph, index) => (
+                            <p
+                              key={`${index}-${paragraph.slice(0, 24)}`}
+                              className="text-sm text-[#3F3F46] leading-relaxed"
+                            >
+                              {paragraph}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-3">
+                      {shopProfile.aboutQuote.trim() && (
+                        <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] px-4 py-3">
+                          <p className="text-xs sm:text-sm italic text-[#27272A] leading-relaxed">
+                            “{shopProfile.aboutQuote.trim()}”
+                          </p>
+                          <p className="mt-1.5 text-xs font-semibold text-[#111215]">
+                            — {shopProfile.barberName}
+                          </p>
+                        </div>
+                      )}
+
+                      {activeFilter === 'sobre' && (
+                        <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#F0F1F3]">
+                          <span className="text-xs text-[#71717A]">
+                            {shopProfile.addressShort}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setActiveFilter('todos')}
+                            className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold text-[#111215] bg-[#F4F5F7] hover:bg-[#E5E7EB] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                          >
+                            <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
+                            Ver cortes e serviços
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               </section>
             )}

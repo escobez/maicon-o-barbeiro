@@ -413,6 +413,12 @@ export function AdminCatalogManager({
                 tratamentosSubtitle: prev.tratamentosSubtitle,
                 planosTitle: prev.planosTitle,
                 planosSubtitle: prev.planosSubtitle,
+                aboutEnabled: prev.aboutEnabled,
+                aboutTitle: prev.aboutTitle,
+                aboutExperienceHighlight: prev.aboutExperienceHighlight,
+                aboutStory: prev.aboutStory,
+                aboutQuote: prev.aboutQuote,
+                aboutImageUrl: prev.aboutImageUrl,
               }))
             }
             className="text-xs font-semibold text-[#52525B] hover:text-[#111215] inline-flex items-center gap-1 self-start cursor-pointer"

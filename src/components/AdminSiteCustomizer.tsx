@@ -11,8 +11,13 @@ import {
   Save,
   Sparkles,
   Trash2,
+  UserRound,
 } from 'lucide-react';
-import { DEFAULT_SHOP_PROFILE, type ShopProfileData } from '../data/catalog';
+import {
+  DEFAULT_SHOP_PROFILE,
+  isSafeMediaUrl,
+  type ShopProfileData,
+} from '../data/catalog';
 import { saveShopConfig, saveShopProfile } from '../services/firestoreService';
 import {
   NOTICE_PRESETS,
@@ -21,6 +26,7 @@ import {
   type ShopConfigData,
 } from '../utils/scheduling';
 import { NoticeBannerStrip, NoticeToneIcon } from './NoticeBannerStrip';
+import { PhotoPickerField } from './PhotoPickerField';
 
 interface AdminSiteCustomizerProps {
   shopConfig: ShopConfigData;
@@ -59,6 +65,16 @@ export function AdminSiteCustomizer({
   const [paymentMethods, setPaymentMethods] = useState(shopProfile.paymentMethods);
   const [shopPolicies, setShopPolicies] = useState(shopProfile.shopPolicies);
 
+  // About ("Quem Somos") fields
+  const [aboutEnabled, setAboutEnabled] = useState<boolean>(shopProfile.aboutEnabled);
+  const [aboutTitle, setAboutTitle] = useState(shopProfile.aboutTitle);
+  const [aboutExperienceHighlight, setAboutExperienceHighlight] = useState(
+    shopProfile.aboutExperienceHighlight
+  );
+  const [aboutStory, setAboutStory] = useState(shopProfile.aboutStory);
+  const [aboutQuote, setAboutQuote] = useState(shopProfile.aboutQuote);
+  const [aboutImageUrl, setAboutImageUrl] = useState(shopProfile.aboutImageUrl);
+
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -80,6 +96,12 @@ export function AdminSiteCustomizer({
     setPlanosSubtitle(shopProfile.planosSubtitle);
     setPaymentMethods(shopProfile.paymentMethods);
     setShopPolicies(shopProfile.shopPolicies);
+    setAboutEnabled(shopProfile.aboutEnabled);
+    setAboutTitle(shopProfile.aboutTitle);
+    setAboutExperienceHighlight(shopProfile.aboutExperienceHighlight);
+    setAboutStory(shopProfile.aboutStory);
+    setAboutQuote(shopProfile.aboutQuote);
+    setAboutImageUrl(shopProfile.aboutImageUrl);
   }, [shopProfile]);
 
   const handleApplyPreset = (preset: (typeof NOTICE_PRESETS)[number]) => {
@@ -101,11 +123,35 @@ export function AdminSiteCustomizer({
     setPlanosSubtitle(DEFAULT_SHOP_PROFILE.planosSubtitle);
   };
 
+  const handleRestoreAboutDefaults = () => {
+    setAboutEnabled(DEFAULT_SHOP_PROFILE.aboutEnabled);
+    setAboutTitle(DEFAULT_SHOP_PROFILE.aboutTitle);
+    setAboutExperienceHighlight(DEFAULT_SHOP_PROFILE.aboutExperienceHighlight);
+    setAboutStory(DEFAULT_SHOP_PROFILE.aboutStory);
+    setAboutQuote(DEFAULT_SHOP_PROFILE.aboutQuote);
+    setAboutImageUrl(DEFAULT_SHOP_PROFILE.aboutImageUrl);
+    setErrorMsg('');
+  };
+
   const handleSaveAll = async () => {
     setErrorMsg('');
     const trimmedNotice = noticeText.trim().slice(0, 200);
     if (noticeEnabled && trimmedNotice.length === 0) {
       setErrorMsg('Escreva o texto do aviso ou desative a faixa antes de salvar.');
+      return;
+    }
+
+    const trimmedAboutStory = aboutStory.trim().slice(0, 800);
+    const trimmedAboutQuote = aboutQuote.trim().slice(0, 220);
+    const trimmedAboutImage = aboutImageUrl.trim();
+
+    if (aboutEnabled && trimmedAboutStory.length === 0 && trimmedAboutQuote.length === 0) {
+      setErrorMsg('Escreva a história da barbearia ou desative a seção "Quem Somos" antes de salvar.');
+      return;
+    }
+
+    if (trimmedAboutImage.length > 0 && !isSafeMediaUrl(trimmedAboutImage)) {
+      setErrorMsg('Escolha uma foto válida para a seção "Quem Somos" ou remova a imagem.');
       return;
     }
 
@@ -134,6 +180,12 @@ export function AdminSiteCustomizer({
         planosSubtitle: planosSubtitle.trim().slice(0, 160) || DEFAULT_SHOP_PROFILE.planosSubtitle,
         paymentMethods: paymentMethods.trim().slice(0, 160),
         shopPolicies: shopPolicies.trim().slice(0, 240),
+        aboutEnabled,
+        aboutTitle: aboutTitle.trim().slice(0, 60) || DEFAULT_SHOP_PROFILE.aboutTitle,
+        aboutExperienceHighlight: aboutExperienceHighlight.trim().slice(0, 80),
+        aboutStory: trimmedAboutStory,
+        aboutQuote: trimmedAboutQuote,
+        aboutImageUrl: trimmedAboutImage,
       };
 
       await Promise.all([saveShopConfig(nextConfig), saveShopProfile(nextProfile)]);
@@ -342,7 +394,171 @@ export function AdminSiteCustomizer({
         )}
       </section>
 
-      {/* 2. SECTION TITLES & SUBTITLES */}
+      {/* 2. QUEM SOMOS (HISTÓRIA DA BARBEARIA) */}
+      <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <UserRound className="w-4 h-4 text-[#111215]" aria-hidden="true" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                Seção Quem Somos (História da Barbearia)
+              </h2>
+            </div>
+            <p className="text-xs text-[#71717A] mt-0.5">
+              Coloque sua foto, conte sua trajetória no Jardim Peri e deixe uma mensagem pessoal para os clientes.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={aboutEnabled}
+            onClick={() => setAboutEnabled((prev) => !prev)}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap border transition-colors self-start sm:self-center cursor-pointer ${
+              aboutEnabled
+                ? 'bg-[#16A34A] text-white border-[#16A34A] hover:bg-[#15803D]'
+                : 'bg-[#F4F5F7] text-[#52525B] border-[#E5E7EB] hover:text-[#111215]'
+            }`}
+          >
+            {aboutEnabled ? (
+              <>
+                <Eye className="w-4 h-4" />
+                Visível no site
+              </>
+            ) : (
+              <>
+                <EyeOff className="w-4 h-4" />
+                Oculto no site
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <PhotoPickerField
+              label="Sua foto ou foto da barbearia"
+              value={aboutImageUrl}
+              aspect="square"
+              onChange={setAboutImageUrl}
+            />
+            {aboutImageUrl.trim().length > 0 && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setAboutImageUrl('')}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold text-[#52525B] hover:text-red-600 hover:bg-red-50 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Remover foto (exibir só texto)
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label
+                htmlFor="custom-about-title"
+                className="block text-xs font-semibold text-[#111215] mb-1"
+              >
+                Título da seção e da aba
+              </label>
+              <input
+                id="custom-about-title"
+                type="text"
+                maxLength={60}
+                placeholder="Quem Somos"
+                value={aboutTitle}
+                onChange={(e) => setAboutTitle(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="custom-about-exp"
+                className="block text-xs font-semibold text-[#111215] mb-1"
+              >
+                Destaque de experiência ou fundação{' '}
+                <span className="font-normal text-[#71717A]">(opcional)</span>
+              </label>
+              <input
+                id="custom-about-exp"
+                type="text"
+                maxLength={80}
+                placeholder="Ex: Desde 2019 no Jardim Peri · Especialista em degradê"
+                value={aboutExperienceHighlight}
+                onChange={(e) => setAboutExperienceHighlight(e.target.value)}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label
+                htmlFor="custom-about-story"
+                className="block text-xs font-semibold text-[#111215]"
+              >
+                Nossa história
+              </label>
+              <span className="text-[11px] font-mono tabular-nums text-[#71717A]">
+                {aboutStory.length}/800
+              </span>
+            </div>
+            <textarea
+              id="custom-about-story"
+              rows={4}
+              maxLength={800}
+              placeholder="Conte como começou a barbearia, sua trajetória no bairro e o cuidado em cada atendimento..."
+              value={aboutStory}
+              onChange={(e) => setAboutStory(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none resize-y"
+            />
+            <p className="text-[11px] text-[#71717A] mt-1">
+              Dica: aperte Enter para separar em parágrafos na página inicial.
+            </p>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label
+                htmlFor="custom-about-quote"
+                className="block text-xs font-semibold text-[#111215]"
+              >
+                Mensagem pessoal do barbeiro{' '}
+                <span className="font-normal text-[#71717A]">(opcional)</span>
+              </label>
+              <span className="text-[11px] font-mono tabular-nums text-[#71717A]">
+                {aboutQuote.length}/220
+              </span>
+            </div>
+            <textarea
+              id="custom-about-quote"
+              rows={2}
+              maxLength={220}
+              placeholder="Ex: Aqui cada cliente sai satisfeito e se sente em casa."
+              value={aboutQuote}
+              onChange={(e) => setAboutQuote(e.target.value)}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none resize-none"
+            />
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleRestoreAboutDefaults}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Restaurar texto inicial
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. SECTION TITLES & SUBTITLES */}
       <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>

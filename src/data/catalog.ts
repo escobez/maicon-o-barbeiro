@@ -60,6 +60,12 @@ export interface ShopProfileData {
   tratamentosSubtitle: string;
   planosTitle: string;
   planosSubtitle: string;
+  aboutEnabled: boolean;
+  aboutTitle: string;
+  aboutExperienceHighlight: string;
+  aboutStory: string;
+  aboutQuote: string;
+  aboutImageUrl: string;
 }
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'chrisawsamz2026@gmail.com';
@@ -100,6 +106,14 @@ export const DEFAULT_SHOP_PROFILE: ShopProfileData = {
   tratamentosSubtitle: 'Redução de volume, controle de frizz e hidratação profunda',
   planosTitle: 'Planos Mensais Ilimitados',
   planosSubtitle: 'Mantenha o degradê sempre alinhado o mês inteiro com economia',
+  aboutEnabled: true,
+  aboutTitle: 'Quem Somos',
+  aboutExperienceHighlight: 'Jardim Peri, São Paulo · Especialista em degradê e navalha',
+  aboutStory:
+    'A Barbearia Maicon Douglas nasceu no coração do Jardim Peri com um propósito simples: oferecer um corte bem feito, pontualidade e um ambiente de respeito onde cada cliente sai com a autoestima renovada.\n\nCada detalhe — do degradê limpo ao alinhamento na navalha e acabamento da sobrancelha — é feito com calma, atenção e dedicação para entregar sempre o melhor resultado.',
+  aboutQuote:
+    'Mais do que um corte de cabelo, meu compromisso é receber você bem e fazer cada atendimento valer a pena.',
+  aboutImageUrl: '/assets/aistudio/foto7_47ff6b70.jpeg',
 };
 
 export const BUILT_IN_GALLERY_PHOTOS: { label: string; url: string }[] = [

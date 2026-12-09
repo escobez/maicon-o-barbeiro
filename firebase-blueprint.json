@@ -88,6 +88,12 @@
         "tratamentosSubtitle": { "type": "string", "minLength": 0, "maxLength": 160 },
         "planosTitle": { "type": "string", "minLength": 0, "maxLength": 80 },
         "planosSubtitle": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "aboutEnabled": { "type": "boolean" },
+        "aboutTitle": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "aboutExperienceHighlight": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "aboutStory": { "type": "string", "minLength": 0, "maxLength": 800 },
+        "aboutQuote": { "type": "string", "minLength": 0, "maxLength": 220 },
+        "aboutImageUrl": { "type": "string", "minLength": 0, "maxLength": 350000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

@@ -154,6 +154,8 @@ service cloud.firestore {
           'adicionaisTitle', 'adicionaisSubtitle',
           'tratamentosTitle', 'tratamentosSubtitle',
           'planosTitle', 'planosSubtitle',
+          'aboutEnabled', 'aboutTitle', 'aboutExperienceHighlight',
+          'aboutStory', 'aboutQuote', 'aboutImageUrl',
           'updatedAt'
         ]) &&
         data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 80 &&
@@ -180,6 +182,12 @@ service cloud.firestore {
         (!('tratamentosSubtitle' in data) || (data.tratamentosSubtitle is string && data.tratamentosSubtitle.size() <= 160)) &&
         (!('planosTitle' in data) || (data.planosTitle is string && data.planosTitle.size() <= 80)) &&
         (!('planosSubtitle' in data) || (data.planosSubtitle is string && data.planosSubtitle.size() <= 160)) &&
+        (!('aboutEnabled' in data) || data.aboutEnabled is bool) &&
+        (!('aboutTitle' in data) || (data.aboutTitle is string && data.aboutTitle.size() <= 60)) &&
+        (!('aboutExperienceHighlight' in data) || (data.aboutExperienceHighlight is string && data.aboutExperienceHighlight.size() <= 80)) &&
+        (!('aboutStory' in data) || (data.aboutStory is string && data.aboutStory.size() <= 800)) &&
+        (!('aboutQuote' in data) || (data.aboutQuote is string && data.aboutQuote.size() <= 220)) &&
+        (!('aboutImageUrl' in data) || data.aboutImageUrl == '' || isSafeMediaUrl(data.aboutImageUrl)) &&
         data.updatedAt is timestamp;
     }
 
@@ -354,6 +362,8 @@ service cloud.firestore {
             'adicionaisTitle', 'adicionaisSubtitle',
             'tratamentosTitle', 'tratamentosSubtitle',
             'planosTitle', 'planosSubtitle',
+            'aboutEnabled', 'aboutTitle', 'aboutExperienceHighlight',
+            'aboutStory', 'aboutQuote', 'aboutImageUrl',
             'updatedAt'
           ])
         );

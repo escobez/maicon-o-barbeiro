@@ -269,6 +269,24 @@ function parseShopProfileDoc(d: Record<string, unknown>): ShopProfileData {
       typeof d.planosSubtitle === 'string' && d.planosSubtitle.trim()
         ? d.planosSubtitle
         : DEFAULT_SHOP_PROFILE.planosSubtitle,
+    aboutEnabled:
+      typeof d.aboutEnabled === 'boolean' ? d.aboutEnabled : DEFAULT_SHOP_PROFILE.aboutEnabled,
+    aboutTitle:
+      typeof d.aboutTitle === 'string' && d.aboutTitle.trim()
+        ? d.aboutTitle
+        : DEFAULT_SHOP_PROFILE.aboutTitle,
+    aboutExperienceHighlight:
+      typeof d.aboutExperienceHighlight === 'string'
+        ? d.aboutExperienceHighlight
+        : DEFAULT_SHOP_PROFILE.aboutExperienceHighlight,
+    aboutStory:
+      typeof d.aboutStory === 'string' ? d.aboutStory : DEFAULT_SHOP_PROFILE.aboutStory,
+    aboutQuote:
+      typeof d.aboutQuote === 'string' ? d.aboutQuote : DEFAULT_SHOP_PROFILE.aboutQuote,
+    aboutImageUrl:
+      typeof d.aboutImageUrl === 'string' && d.aboutImageUrl.trim()
+        ? d.aboutImageUrl
+        : DEFAULT_SHOP_PROFILE.aboutImageUrl,
   };
 }
 
@@ -335,6 +353,12 @@ export async function saveShopProfile(profile: ShopProfileData): Promise<void> {
       tratamentosSubtitle: (profile.tratamentosSubtitle ?? '').trim().slice(0, 160),
       planosTitle: (profile.planosTitle ?? '').trim().slice(0, 80),
       planosSubtitle: (profile.planosSubtitle ?? '').trim().slice(0, 160),
+      aboutEnabled: profile.aboutEnabled !== false,
+      aboutTitle: (profile.aboutTitle ?? '').trim().slice(0, 60) || DEFAULT_SHOP_PROFILE.aboutTitle,
+      aboutExperienceHighlight: (profile.aboutExperienceHighlight ?? '').trim().slice(0, 80),
+      aboutStory: (profile.aboutStory ?? '').trim().slice(0, 800),
+      aboutQuote: (profile.aboutQuote ?? '').trim().slice(0, 220),
+      aboutImageUrl: profile.aboutImageUrl?.trim() ? trimMediaField(profile.aboutImageUrl) : '',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

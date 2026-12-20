@@ -127,16 +127,22 @@ async function isAuthorizedAdmin(
   if (!user.emailVerified || !user.email) return false;
   if (BOOTSTRAPPED_ADMIN_EMAILS.has(user.email)) return true;
 
-  // Verify membership against Firestore /adminEmails/{email} using the user's own verified Bearer token
+  // Verify membership against Firestore /adminEmails/{email} or /admins/{uid} using the user's own verified Bearer token
   const dbId = encodeURIComponent(firebaseConfig.firestoreDatabaseId || '(default)');
   const projectId = encodeURIComponent(firebaseConfig.projectId);
   const emailDoc = encodeURIComponent(user.email);
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents/adminEmails/${emailDoc}`;
+  const uidDoc = encodeURIComponent(user.uid);
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/${dbId}/documents`;
   try {
-    const resp = await fetch(url, {
+    const emailResp = await fetch(`${baseUrl}/adminEmails/${emailDoc}`, {
       headers: { Authorization: `Bearer ${rawIdToken}` },
     });
-    return resp.ok;
+    if (emailResp.ok) return true;
+
+    const uidResp = await fetch(`${baseUrl}/admins/${uidDoc}`, {
+      headers: { Authorization: `Bearer ${rawIdToken}` },
+    });
+    return uidResp.ok;
   } catch {
     return false;
   }
@@ -199,6 +205,11 @@ function detectImageExtension(buf: Buffer): 'jpg' | 'png' | 'webp' | null {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   app.use(express.json({ limit: '3mb' }));
 
   // Serve uploaded barber photos safely with nosniff header
@@ -250,8 +261,13 @@ async function startServer() {
         return;
       }
 
-      fs.writeFileSync(targetPath, buffer);
-      res.json({ url: `/uploads/${filename}` });
+      try {
+        fs.writeFileSync(targetPath, buffer);
+        res.json({ url: `/uploads/${filename}` });
+      } catch (err) {
+        console.error('Failed to save uploaded image:', err);
+        res.status(500).json({ error: 'Não foi possível salvar a imagem no servidor.' });
+      }
     }
   );
 
@@ -264,8 +280,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(rootDir, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.resolve(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(express.static(distDir, { index: false }));
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
   }

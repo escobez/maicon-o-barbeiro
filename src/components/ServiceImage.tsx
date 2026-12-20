@@ -40,6 +40,7 @@ export function ServiceImage({
         onError={() => setFailed(true)}
         className={imgClassName}
         loading="lazy"
+        decoding="async"
       />
     </div>
   );

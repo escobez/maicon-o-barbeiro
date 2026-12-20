@@ -1,7 +1,6 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { AdminPanel } from './components/AdminPanel';
-import { BookingWizard } from './components/BookingWizard';
+import { Loader2 } from 'lucide-react';
 import { CatalogView } from './components/CatalogView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -12,7 +11,6 @@ import {
   type MonthlyPlan,
   type ShopProfileData,
 } from './data/catalog';
-import { testConnection } from './firebase';
 import {
   subscribePlansCatalog,
   subscribeServicesCatalog,
@@ -20,6 +18,13 @@ import {
   subscribeShopProfile,
 } from './services/firestoreService';
 import { DEFAULT_SHOP_CONFIG, type ShopConfigData } from './utils/scheduling';
+
+const BookingWizard = lazy(() =>
+  import('./components/BookingWizard').then((m) => ({ default: m.BookingWizard }))
+);
+const AdminPanel = lazy(() =>
+  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+);
 
 type AppView = 'catalog' | 'booking' | 'admin';
 
@@ -42,29 +47,32 @@ function isAdminUrl(): boolean {
   );
 }
 
+function ViewLoadingFallback({ label }: { label: string }) {
+  return (
+    <div className="min-h-screen bg-[#F4F5F7] flex flex-col items-center justify-center gap-3 p-6 text-[#52525B]">
+      <Loader2 className="w-6 h-6 animate-spin text-[#111215]" aria-hidden="true" />
+      <p className="text-sm font-medium">{label}</p>
+    </div>
+  );
+}
+
 export default function App() {
   const [view, setView] = useState<AppView>(() => (isAdminUrl() ? 'admin' : 'catalog'));
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
-  const [wizardInitialStep, setWizardInitialStep] = useState<1 | 2>(1);
 
   const [shopProfile, setShopProfile] = useState<ShopProfileData>(DEFAULT_SHOP_PROFILE);
   const [shopConfig, setShopConfig] = useState<ShopConfigData>(DEFAULT_SHOP_CONFIG);
   const [services, setServices] = useState<BarbershopService[]>(DEFAULT_SERVICES);
-  const [servicesIsCustom, setServicesIsCustom] = useState(false);
   const [plans, setPlans] = useState<MonthlyPlan[]>(DEFAULT_MONTHLY_PLANS);
-  const [plansIsCustom, setPlansIsCustom] = useState(false);
 
   useEffect(() => {
-    void testConnection();
     const unsubProfile = subscribeShopProfile(setShopProfile);
     const unsubConfig = subscribeShopConfig(setShopConfig);
-    const unsubServices = subscribeServicesCatalog(false, ({ items, isCustom }) => {
+    const unsubServices = subscribeServicesCatalog(false, ({ items }) => {
       setServices(items);
-      setServicesIsCustom(isCustom);
     });
-    const unsubPlans = subscribePlansCatalog(false, ({ items, isCustom }) => {
+    const unsubPlans = subscribePlansCatalog(false, ({ items }) => {
       setPlans(items);
-      setPlansIsCustom(isCustom);
     });
 
     const onHashChange = () => {
@@ -82,6 +90,15 @@ export default function App() {
     };
   }, []);
 
+  // Prune any selected service IDs that were hidden or deleted in real time
+  useEffect(() => {
+    const activeIds = new Set(services.filter((s) => s.active !== false).map((s) => s.id));
+    setSelectedServiceIds((prev) => {
+      const next = prev.filter((id) => activeIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [services]);
+
   const handleToggleService = (serviceId: string) => {
     setSelectedServiceIds((prev) =>
       prev.includes(serviceId)
@@ -95,9 +112,6 @@ export default function App() {
       setSelectedServiceIds((prev) =>
         prev.includes(preselectId) ? prev : [...prev, preselectId]
       );
-      setWizardInitialStep(1);
-    } else {
-      setWizardInitialStep(1);
     }
     setView('booking');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -120,8 +134,26 @@ export default function App() {
   };
 
   const handleBackFromAdmin = () => {
-    if (window.location.hash === '#admin' || window.location.hash === '#painel') {
-      window.history.replaceState(null, '', window.location.pathname);
+    const url = new URL(window.location.href);
+    let dirty = false;
+
+    if (url.hash.toLowerCase() === '#admin' || url.hash.toLowerCase() === '#painel') {
+      url.hash = '';
+      dirty = true;
+    }
+    if (url.searchParams.has('admin') || url.searchParams.has('painel')) {
+      url.searchParams.delete('admin');
+      url.searchParams.delete('painel');
+      dirty = true;
+    }
+    const lowerPath = url.pathname.toLowerCase();
+    if (lowerPath.endsWith('/admin') || lowerPath.endsWith('/painel')) {
+      url.pathname = url.pathname.replace(/\/(admin|painel)$/i, '') || '/';
+      dirty = true;
+    }
+    if (dirty) {
+      const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(null, '', cleanUrl || '/');
     }
     setView('catalog');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -160,15 +192,16 @@ export default function App() {
               exit={{ opacity: 0, y: -8 }}
               transition={VIEW_TRANSITION}
             >
-              <BookingWizard
-                shopProfile={shopProfile}
-                shopConfig={shopConfig}
-                services={services}
-                selectedServiceIds={selectedServiceIds}
-                initialStep={wizardInitialStep}
-                onToggleService={handleToggleService}
-                onExit={handleExitBooking}
-              />
+              <Suspense fallback={<ViewLoadingFallback label="Carregando agendamento..." />}>
+                <BookingWizard
+                  shopProfile={shopProfile}
+                  shopConfig={shopConfig}
+                  services={services}
+                  selectedServiceIds={selectedServiceIds}
+                  onToggleService={handleToggleService}
+                  onExit={handleExitBooking}
+                />
+              </Suspense>
             </motion.div>
           )}
 
@@ -180,25 +213,19 @@ export default function App() {
               exit={{ opacity: 0, y: -8 }}
               transition={VIEW_TRANSITION}
             >
-              <AdminPanel
-                shopProfile={shopProfile}
-                shopConfig={shopConfig}
-                services={services}
-                servicesIsCustom={servicesIsCustom}
-                plans={plans}
-                plansIsCustom={plansIsCustom}
-                onProfileUpdated={setShopProfile}
-                onConfigUpdated={setShopConfig}
-                onServicesUpdated={(next, isCustom) => {
-                  setServices(next);
-                  setServicesIsCustom(isCustom);
-                }}
-                onPlansUpdated={(next, isCustom) => {
-                  setPlans(next);
-                  setPlansIsCustom(isCustom);
-                }}
-                onBackToCatalog={handleBackFromAdmin}
-              />
+              <Suspense fallback={<ViewLoadingFallback label="Abrindo painel do barbeiro..." />}>
+                <AdminPanel
+                  shopProfile={shopProfile}
+                  shopConfig={shopConfig}
+                  services={services}
+                  plans={plans}
+                  onProfileUpdated={setShopProfile}
+                  onConfigUpdated={setShopConfig}
+                  onServicesUpdated={setServices}
+                  onPlansUpdated={setPlans}
+                  onBackToCatalog={handleBackFromAdmin}
+                />
+              </Suspense>
             </motion.div>
           )}
         </AnimatePresence>

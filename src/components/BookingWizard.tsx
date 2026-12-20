@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import confetti from 'canvas-confetti';
 import {
   AlertCircle,
   ArrowLeft,
+  Bell,
   Calendar,
   CalendarPlus,
   Check,
@@ -23,6 +23,7 @@ import {
   formatCurrency,
   formatDuration,
   getResolvedCategoryMeta,
+  isSafeExternalUrl,
   SERVICE_CATEGORIES,
   type BarbershopService,
   type ShopProfileData,
@@ -37,16 +38,20 @@ import {
 import {
   buildBookingWhatsAppMessage,
   buildBookingWhatsAppUrl,
+  buildGoogleCalendarUrl,
+  buildReminderMessage,
   downloadBookingIcs,
   formatBrazilPhoneInput,
   formatDateLongPt,
   formatDateShortPt,
   getAllDayTimeSlots,
   getNextOpenDateIso,
+  getReminderLeadLabel,
   getRequiredSlotTimes,
   isDateOpen,
   makeSlotId,
   normalizePhoneDigits,
+  normalizeReminderLeadMinutes,
   parseIsoDate,
   timeToMinutes,
   toIsoDate,
@@ -60,7 +65,6 @@ interface BookingWizardProps {
   shopConfig: ShopConfigData;
   services: BarbershopService[];
   selectedServiceIds: string[];
-  initialStep?: 1 | 2;
   onToggleService: (serviceId: string) => void;
   onExit: (resetSelection?: boolean) => void;
 }
@@ -352,15 +356,19 @@ export function BookingWizard({
       setConfirmedBooking(created);
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
-      try {
-        confetti({
-          particleCount: 55,
-          spread: 60,
-          origin: { y: 0.62 },
-          colors: ['#16A34A', '#111215', '#E5E7EB'],
-        });
-      } catch {
-        // Ignore confetti errors in reduced motion / headless environments
+      if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        void import('canvas-confetti')
+          .then(({ default: confetti }) => {
+            confetti({
+              particleCount: 55,
+              spread: 60,
+              origin: { y: 0.62 },
+              colors: ['#16A34A', '#111215', '#E5E7EB'],
+            });
+          })
+          .catch(() => {
+            // Ignore confetti errors in restricted environments
+          });
       }
 
       // Immediately launch WhatsApp with the filled booking form
@@ -405,6 +413,35 @@ export function BookingWizard({
         startTime: confirmedBooking.startTime,
         totalPriceReais: confirmedBooking.totalPriceReais,
         notes: confirmedBooking.notes,
+      },
+      shopProfile
+    );
+
+    const reminderEnabled = shopConfig.reminderEnabled !== false;
+    const reminderLeadMinutes = normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes);
+    const reminderLeadLabel = getReminderLeadLabel(reminderLeadMinutes);
+    const clientReminderText = reminderEnabled
+      ? buildReminderMessage(
+          {
+            customerName: confirmedBooking.customerName,
+            dateIso: confirmedBooking.date,
+            startTime: confirmedBooking.startTime,
+            serviceNames: confirmedBooking.serviceNames,
+            template: shopConfig.reminderMessageTemplate,
+            leadMinutes: reminderLeadMinutes,
+          },
+          shopProfile
+        )
+      : undefined;
+
+    const googleCalendarUrl = buildGoogleCalendarUrl(
+      {
+        serviceNames: confirmedBooking.serviceNames,
+        dateIso: confirmedBooking.date,
+        startTime: confirmedBooking.startTime,
+        durationMin: confirmedBooking.totalDurationMin,
+        totalPriceReais: confirmedBooking.totalPriceReais,
+        reminderText: clientReminderText,
       },
       shopProfile
     );
@@ -466,39 +503,72 @@ export function BookingWizard({
               </pre>
             </div>
 
-            {/* Secondary Utilities */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() =>
-                  downloadBookingIcs(
-                    {
-                      bookingId: confirmedBooking.id,
-                      serviceNames: confirmedBooking.serviceNames,
-                      dateIso: confirmedBooking.date,
-                      startTime: confirmedBooking.startTime,
-                      durationMin: confirmedBooking.totalDurationMin,
-                      totalPriceReais: confirmedBooking.totalPriceReais,
-                    },
-                    shopProfile
-                  )
-                }
-                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs sm:text-sm font-semibold text-[#111215] inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <CalendarPlus className="w-4 h-4" />
-                Salvar na agenda (.ics)
-              </button>
+            {/* Configured Pre-Appointment Reminder Notice */}
+            {reminderEnabled && (
+              <div className="rounded-2xl bg-[#FAFAFB] border border-[#E5E7EB] p-4 flex items-start gap-3">
+                <Bell className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1 text-xs text-[#52525B] leading-relaxed">
+                  <p className="font-semibold text-[#111215]">
+                    Lembrete configurado para {reminderLeadLabel}
+                  </p>
+                  <p>
+                    Salve na agenda do celular abaixo para receber o alerta automático antes do seu corte.
+                  </p>
+                </div>
+              </div>
+            )}
 
-              <a
-                href={shopProfile.mapsDirectUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs sm:text-sm font-semibold text-[#111215] inline-flex items-center justify-center gap-2"
-              >
-                <MapPin className="w-4 h-4" />
-                Ver endereço no mapa
-                <ExternalLink className="w-3.5 h-3.5 text-[#71717A]" />
-              </a>
+            {/* Calendar & Map Utilities */}
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <a
+                  href={googleCalendarUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs sm:text-sm font-semibold text-[#111215] inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                >
+                  <Calendar className="w-4 h-4 shrink-0" />
+                  Google Agenda
+                  <ExternalLink className="w-3.5 h-3.5 text-[#71717A] shrink-0" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadBookingIcs(
+                      {
+                        bookingId: confirmedBooking.id,
+                        serviceNames: confirmedBooking.serviceNames,
+                        dateIso: confirmedBooking.date,
+                        startTime: confirmedBooking.startTime,
+                        durationMin: confirmedBooking.totalDurationMin,
+                        totalPriceReais: confirmedBooking.totalPriceReais,
+                        includeAlarm: reminderEnabled,
+                        reminderLeadMinutes,
+                        reminderMessage: clientReminderText,
+                      },
+                      shopProfile
+                    )
+                  }
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs sm:text-sm font-semibold text-[#111215] inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <CalendarPlus className="w-4 h-4 shrink-0" />
+                  Agenda do celular (.ics)
+                </button>
+              </div>
+
+              {isSafeExternalUrl(shopProfile.mapsDirectUrl) && (
+                <a
+                  href={shopProfile.mapsDirectUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs sm:text-sm font-semibold text-[#111215] inline-flex items-center justify-center gap-2"
+                >
+                  <MapPin className="w-4 h-4 shrink-0" />
+                  Ver endereço no mapa
+                  <ExternalLink className="w-3.5 h-3.5 text-[#71717A] shrink-0" />
+                </a>
+              )}
             </div>
 
             <button

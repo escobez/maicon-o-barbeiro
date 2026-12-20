@@ -43,12 +43,10 @@ import { ServiceImage } from './ServiceImage';
 interface AdminCatalogManagerProps {
   mode: 'catalog' | 'profile';
   services: BarbershopService[];
-  servicesIsCustom: boolean;
   plans: MonthlyPlan[];
-  plansIsCustom: boolean;
   shopProfile: ShopProfileData;
-  onServicesChanged: (next: BarbershopService[], isCustom: boolean) => void;
-  onPlansChanged: (next: MonthlyPlan[], isCustom: boolean) => void;
+  onServicesChanged: (next: BarbershopService[]) => void;
+  onPlansChanged: (next: MonthlyPlan[]) => void;
   onProfileChanged: (next: ShopProfileData) => void;
   onNotify: (message: string) => void;
 }
@@ -56,9 +54,7 @@ interface AdminCatalogManagerProps {
 export function AdminCatalogManager({
   mode,
   services,
-  servicesIsCustom,
   plans,
-  plansIsCustom,
   shopProfile,
   onServicesChanged,
   onPlansChanged,
@@ -191,7 +187,7 @@ export function AdminCatalogManager({
         : [...services, finalService];
       updatedList.sort((a, b) => a.sortOrder - b.sortOrder);
 
-      onServicesChanged(updatedList, true);
+      onServicesChanged(updatedList);
       setEditingService(null);
       setServiceModalError('');
       onNotify(`Serviço "${finalService.name}" salvo com sucesso.`);
@@ -213,8 +209,7 @@ export function AdminCatalogManager({
       const updated = { ...service, active: !service.active };
       await saveServiceItem(updated);
       onServicesChanged(
-        services.map((s) => (s.id === service.id ? updated : s)),
-        true
+        services.map((s) => (s.id === service.id ? updated : s))
       );
       onNotify(
         updated.active
@@ -234,8 +229,7 @@ export function AdminCatalogManager({
       await ensureServicesSeeded();
       await deleteServiceItem(service.id);
       onServicesChanged(
-        services.filter((s) => s.id !== service.id),
-        true
+        services.filter((s) => s.id !== service.id)
       );
       setDeletingServiceId(null);
       onNotify(`Serviço "${service.name}" excluído.`);
@@ -317,7 +311,7 @@ export function AdminCatalogManager({
         ? plans.map((p) => (p.id === id ? finalPlan : p))
         : [...plans, finalPlan];
       updated.sort((a, b) => a.sortOrder - b.sortOrder);
-      onPlansChanged(updated, true);
+      onPlansChanged(updated);
       setEditingPlan(null);
       setPlanModalError('');
       onNotify(`Plano "${finalPlan.name}" salvo com sucesso.`);
@@ -334,8 +328,7 @@ export function AdminCatalogManager({
       await ensurePlansSeeded();
       await deletePlanItem(plan.id);
       onPlansChanged(
-        plans.filter((p) => p.id !== plan.id),
-        true
+        plans.filter((p) => p.id !== plan.id)
       );
       setDeletingPlanId(null);
       onNotify(`Plano "${plan.name}" removido.`);

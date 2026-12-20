@@ -95,7 +95,7 @@ service cloud.firestore {
           'customerName', 'customerPhone', 'customerBirthDate', 'notes',
           'serviceIds', 'serviceNames', 'totalPriceReais', 'totalDurationMin',
           'date', 'startTime', 'primarySlotId', 'slotIds', 'barberName',
-          'status', 'createdAt', 'updatedAt'
+          'status', 'reminderSentAt', 'createdAt', 'updatedAt'
         ]) &&
         data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
         data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20 &&
@@ -116,6 +116,7 @@ service cloud.firestore {
         data.slotIds[0] is string && isValidSlotId(data.slotIds[0]) &&
         data.barberName is string && data.barberName.size() >= 2 && data.barberName.size() <= 60 &&
         data.status is string && data.status in ['confirmed', 'completed', 'cancelled', 'no_show'] &&
+        (!('reminderSentAt' in data) || (data.reminderSentAt is string && data.reminderSentAt.size() <= 40)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -125,7 +126,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'openDays', 'openHour', 'closeHour', 'slotIntervalMin',
           'notice', 'noticeEnabled', 'noticeTone', 'noticeLabel',
-          'soundAlerts', 'updatedAt'
+          'soundAlerts', 'reminderEnabled', 'reminderLeadMinutes',
+          'reminderMessageTemplate', 'barberPreAlertEnabled', 'updatedAt'
         ]) &&
         data.openDays is list && data.openDays.size() >= 1 && data.openDays.size() <= 7 &&
         data.openDays[0] is int && data.openDays[0] >= 0 && data.openDays[0] <= 6 &&
@@ -137,6 +139,10 @@ service cloud.firestore {
         (!('noticeTone' in data) || (data.noticeTone is string && data.noticeTone in ['promo', 'price', 'holiday', 'info'])) &&
         (!('noticeLabel' in data) || (data.noticeLabel is string && data.noticeLabel.size() <= 30)) &&
         (!('soundAlerts' in data) || data.soundAlerts is bool) &&
+        (!('reminderEnabled' in data) || data.reminderEnabled is bool) &&
+        (!('reminderLeadMinutes' in data) || (data.reminderLeadMinutes is int && data.reminderLeadMinutes in [30, 60, 120, 1440])) &&
+        (!('reminderMessageTemplate' in data) || (data.reminderMessageTemplate is string && data.reminderMessageTemplate.size() <= 500)) &&
+        (!('barberPreAlertEnabled' in data) || data.barberPreAlertEnabled is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -312,7 +318,7 @@ service cloud.firestore {
         isValidBooking(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'reminderSentAt', 'updatedAt']);
       allow delete: if isAdmin() && isValidId(bookingId);
     }
 
@@ -333,7 +339,8 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'openDays', 'openHour', 'closeHour', 'slotIntervalMin',
             'notice', 'noticeEnabled', 'noticeTone', 'noticeLabel',
-            'soundAlerts', 'updatedAt'
+            'soundAlerts', 'reminderEnabled', 'reminderLeadMinutes',
+            'reminderMessageTemplate', 'barberPreAlertEnabled', 'updatedAt'
           ])
         );
       allow delete: if false;

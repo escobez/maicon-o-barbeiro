@@ -40,9 +40,8 @@ import { ServiceImage } from './ServiceImage';
 interface AdminPhotoManagerProps {
   shopProfile: ShopProfileData;
   services: BarbershopService[];
-  servicesIsCustom: boolean;
   onProfileChanged: (next: ShopProfileData) => void;
-  onServicesChanged: (next: BarbershopService[], isCustom: boolean) => void;
+  onServicesChanged: (next: BarbershopService[]) => void;
   onBackToCatalog: () => void;
   onNotify: (message: string) => void;
 }
@@ -87,7 +86,6 @@ function formatReadablePublishError(err: unknown): string {
 export function AdminPhotoManager({
   shopProfile,
   services,
-  servicesIsCustom,
   onProfileChanged,
   onServicesChanged,
   onBackToCatalog,
@@ -108,6 +106,7 @@ export function AdminPhotoManager({
   const singleFileInputRef = useRef<HTMLInputElement | null>(null);
   const batchUploadRef = useRef<HTMLInputElement | null>(null);
   const pendingIntentRef = useRef<FilePickerIntent | null>(null);
+  const publishedTimersRef = useRef<Map<string, number>>(new Map());
 
   // Optional crop/zoom/rotate editor modal
   const [cropSession, setCropSession] = useState<CropEditorSession | null>(null);
@@ -120,6 +119,14 @@ export function AdminPhotoManager({
     void fetchGalleryPhotos()
       .then(setCloudPhotos)
       .finally(() => setLoadingCloud(false));
+
+    const timers = publishedTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
   }, []);
 
   const ensureServicesSeeded = async () => {
@@ -127,14 +134,20 @@ export function AdminPhotoManager({
   };
 
   const markPublishedBriefly = (key: string) => {
+    const existingTimer = publishedTimersRef.current.get(key);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
     setJustPublishedKeys((prev) => ({ ...prev, [key]: true }));
-    window.setTimeout(() => {
+    const timerId = window.setTimeout(() => {
+      publishedTimersRef.current.delete(key);
       setJustPublishedKeys((prev) => {
         const next = { ...prev };
         delete next[key];
         return next;
       });
     }, 3500);
+    publishedTimersRef.current.set(key, timerId);
   };
 
   const clearCardError = (key: string) => {
@@ -198,8 +211,7 @@ export function AdminPhotoManager({
         };
         await saveServiceItem(updated);
         onServicesChanged(
-          services.map((s) => (s.id === updated.id ? updated : s)),
-          true
+          services.map((s) => (s.id === updated.id ? updated : s))
         );
         void trySavePhotoToCloudGallery(compressed, svc.name).then((saved) => {
           if (saved) setCloudPhotos((prev) => [saved, ...prev]);
@@ -285,7 +297,7 @@ export function AdminPhotoManager({
 
     await saveServiceItem(updatedSvc);
     const nextServices = activeServices.map((s) => (s.id === updatedSvc.id ? updatedSvc : s));
-    onServicesChanged(nextServices, true);
+    onServicesChanged(nextServices);
     discardStaged(key);
     markPublishedBriefly(key);
 
@@ -362,8 +374,7 @@ export function AdminPhotoManager({
       };
       await saveServiceItem(updated);
       onServicesChanged(
-        services.map((s) => (s.id === updated.id ? updated : s)),
-        true
+        services.map((s) => (s.id === updated.id ? updated : s))
       );
       onNotify(`Foto removida de "${service.name}".`);
     } catch (err) {
@@ -388,8 +399,7 @@ export function AdminPhotoManager({
       };
       await saveServiceItem(updated);
       onServicesChanged(
-        services.map((s) => (s.id === updated.id ? updated : s)),
-        true
+        services.map((s) => (s.id === updated.id ? updated : s))
       );
       onNotify(`Foto principal de "${service.name}" atualizada no site!`);
     } catch (err) {

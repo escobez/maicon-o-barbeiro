@@ -68,8 +68,6 @@ export interface ShopProfileData {
   aboutImageUrl: string;
 }
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'chrisawsamz2026@gmail.com';
-
 export const TRUSTED_ADMIN_EMAILS: { email: string; name: string }[] = [
   { email: 'chrisawsamz2026@gmail.com', name: 'Proprietário Principal' },
   { email: 'maiconfilhosamor@gmail.com', name: 'Maicon Douglas' },

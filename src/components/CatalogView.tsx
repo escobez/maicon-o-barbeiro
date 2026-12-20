@@ -68,8 +68,20 @@ export function CatalogView({
 }: CatalogViewProps) {
   const [activeFilter, setActiveFilter] = useState<FilterTab>('todos');
   const [previewService, setPreviewService] = useState<BarbershopService | null>(null);
+  const [minuteTick, setMinuteTick] = useState<number>(() => Math.floor(Date.now() / 60_000));
 
-  const liveStatus = useMemo(() => getLiveOpenStatus(shopConfig), [shopConfig]);
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setMinuteTick(Math.floor(Date.now() / 60_000));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const liveStatus = useMemo(
+    () => getLiveOpenStatus(shopConfig),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [shopConfig, minuteTick]
+  );
 
   const activeServices = useMemo(
     () => services.filter((s) => s.active !== false),
@@ -117,8 +129,10 @@ export function CatalogView({
   useEffect(() => {
     if (activeFilter === 'sobre' && !showAboutSection) {
       setActiveFilter('todos');
+    } else if (activeFilter === 'planos' && activePlans.length === 0) {
+      setActiveFilter('todos');
     }
-  }, [activeFilter, showAboutSection]);
+  }, [activeFilter, showAboutSection, activePlans.length]);
 
   const visibleCategories = useMemo(() => {
     if (activeFilter === 'planos' || activeFilter === 'sobre') return [];
@@ -156,6 +170,9 @@ export function CatalogView({
   };
 
   const whatsappDirectHref = `https://wa.me/${shopProfile.whatsappNumber.replace(/\D/g, '')}`;
+  const safeMapsUrl = isSafeExternalUrl(shopProfile.mapsDirectUrl)
+    ? shopProfile.mapsDirectUrl.trim()
+    : null;
   const showNoticeStrip = isNoticeBannerVisible(shopConfig);
   const plansMeta = useMemo(() => getResolvedPlansMeta(shopProfile), [shopProfile]);
 
@@ -185,15 +202,22 @@ export function CatalogView({
         <div className="relative max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-8 sm:pb-10">
           {/* Compact Top Utility Row */}
           <div className="flex items-center justify-between gap-4 text-xs text-white/80 mb-6">
-            <a
-              href={shopProfile.mapsDirectUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 hover:text-white transition-colors truncate"
-            >
-              <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{shopProfile.addressShort}</span>
-            </a>
+            {safeMapsUrl ? (
+              <a
+                href={safeMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 hover:text-white transition-colors truncate"
+              >
+                <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{shopProfile.addressShort}</span>
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{shopProfile.addressShort}</span>
+              </span>
+            )}
 
             <div className="flex items-center gap-2 shrink-0">
               {shopProfile.instagramHandle &&
@@ -705,15 +729,17 @@ export function CatalogView({
                 </p>
               )}
               <div className="pt-1 flex gap-2.5">
-                <a
-                  href={shopProfile.mapsDirectUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7]"
-                >
-                  <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-                  Ver no mapa
-                </a>
+                {safeMapsUrl && (
+                  <a
+                    href={safeMapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7]"
+                  >
+                    <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                    Ver no mapa
+                  </a>
+                )}
                 <a
                   href={whatsappDirectHref}
                   target="_blank"
@@ -829,15 +855,17 @@ export function CatalogView({
                 )}
               </div>
               <div className="pt-2 flex gap-2">
-                <a
-                  href={shopProfile.mapsDirectUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 min-h-[38px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] transition-colors"
-                >
-                  <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-                  Mapa
-                </a>
+                {safeMapsUrl && (
+                  <a
+                    href={safeMapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-h-[38px] px-3 py-2 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111215] inline-flex items-center justify-center gap-1.5 hover:bg-[#F4F5F7] transition-colors"
+                  >
+                    <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                    Mapa
+                  </a>
+                )}
                 <a
                   href={whatsappDirectHref}
                   target="_blank"

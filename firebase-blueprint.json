@@ -33,6 +33,7 @@
         "slotIds": { "type": "array" },
         "barberName": { "type": "string", "minLength": 2, "maxLength": 60 },
         "status": { "type": "string", "enum": ["confirmed", "completed", "cancelled", "no_show"] },
+        "reminderSentAt": { "type": "string", "minLength": 0, "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -56,6 +57,10 @@
         "noticeTone": { "type": "string", "enum": ["promo", "price", "holiday", "info"] },
         "noticeLabel": { "type": "string", "minLength": 0, "maxLength": 30 },
         "soundAlerts": { "type": "boolean" },
+        "reminderEnabled": { "type": "boolean" },
+        "reminderLeadMinutes": { "type": "number", "enum": [30, 60, 120, 1440] },
+        "reminderMessageTemplate": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "barberPreAlertEnabled": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["openDays", "openHour", "closeHour", "slotIntervalMin", "updatedAt"]

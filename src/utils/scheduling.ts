@@ -1,6 +1,45 @@
 import { DEFAULT_SHOP_PROFILE, type ShopProfileData } from '../data/catalog';
 
 export type NoticeTone = 'promo' | 'price' | 'holiday' | 'info';
+export type ReminderLeadMinutes = 30 | 60 | 120 | 1440;
+
+export const REMINDER_LEAD_OPTIONS: {
+  minutes: ReminderLeadMinutes;
+  shortLabel: string;
+  longLabel: string;
+}[] = [
+  { minutes: 30, shortLabel: '30 min', longLabel: '30 minutos antes' },
+  { minutes: 60, shortLabel: '1 hora', longLabel: '1 hora antes' },
+  { minutes: 120, shortLabel: '2 horas', longLabel: '2 horas antes' },
+  { minutes: 1440, shortLabel: '1 dia', longLabel: '1 dia antes' },
+];
+
+export const DEFAULT_REMINDER_TEMPLATE =
+  'Olá {nome}! Passando para lembrar do seu horário na Barbearia Maicon Douglas no dia {data} às {horario} ({servicos}). Endereço: {endereco}. Qualquer imprevisto, é só avisar por aqui!';
+
+export const REMINDER_TEMPLATE_TOKENS = [
+  { token: '{nome}', label: 'Nome' },
+  { token: '{data}', label: 'Data' },
+  { token: '{horario}', label: 'Horário' },
+  { token: '{servicos}', label: 'Serviços' },
+  { token: '{barbeiro}', label: 'Barbeiro' },
+  { token: '{endereco}', label: 'Endereço' },
+  { token: '{antecedencia}', label: 'Antecedência' },
+] as const;
+
+export function normalizeReminderLeadMinutes(val: unknown): ReminderLeadMinutes {
+  if (val === 30 || val === 60 || val === 120 || val === 1440) {
+    return val;
+  }
+  return 120;
+}
+
+export function getReminderLeadLabel(minutes: ReminderLeadMinutes): string {
+  return (
+    REMINDER_LEAD_OPTIONS.find((opt) => opt.minutes === minutes)?.longLabel ??
+    '2 horas antes'
+  );
+}
 
 export interface ShopConfigData {
   openDays: number[];
@@ -12,6 +51,10 @@ export interface ShopConfigData {
   noticeTone?: NoticeTone;
   noticeLabel?: string;
   soundAlerts?: boolean;
+  reminderEnabled?: boolean;
+  reminderLeadMinutes?: ReminderLeadMinutes;
+  reminderMessageTemplate?: string;
+  barberPreAlertEnabled?: boolean;
 }
 
 export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
@@ -24,6 +67,10 @@ export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
   noticeTone: 'info',
   noticeLabel: '',
   soundAlerts: true,
+  reminderEnabled: true,
+  reminderLeadMinutes: 120,
+  reminderMessageTemplate: DEFAULT_REMINDER_TEMPLATE,
+  barberPreAlertEnabled: true,
 };
 
 export interface NoticeToneVisual {
@@ -136,21 +183,6 @@ export const WEEKDAY_NAMES_FULL = [
 ] as const;
 
 export const WEEKDAY_NAMES_SHORT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
-
-export const MONTH_NAMES = [
-  'Janeiro',
-  'Fevereiro',
-  'Março',
-  'Abril',
-  'Maio',
-  'Junho',
-  'Julho',
-  'Agosto',
-  'Setembro',
-  'Outubro',
-  'Novembro',
-  'Dezembro',
-] as const;
 
 export function toIsoDate(d: Date): string {
   const year = d.getFullYear();
@@ -386,6 +418,113 @@ export function buildClientWhatsAppUrl(
   return `https://wa.me/${fullNumber}?text=${encodeURIComponent(text)}`;
 }
 
+export function buildBookingStartDate(dateIso: string, startTime: string): Date {
+  const [year, month, day] = dateIso.split('-').map(Number);
+  const [hour, minute] = startTime.split(':').map(Number);
+  return new Date(year, month - 1, day, hour || 0, minute || 0, 0, 0);
+}
+
+export function getMinutesUntilBooking(
+  dateIso: string,
+  startTime: string,
+  now: Date = new Date()
+): number {
+  const start = buildBookingStartDate(dateIso, startTime);
+  return Math.round((start.getTime() - now.getTime()) / 60_000);
+}
+
+export function formatTimeRemainingPt(minutesUntil: number): string {
+  if (minutesUntil <= 0) return 'agora';
+  if (minutesUntil < 60) return `em ${minutesUntil} min`;
+  const hours = Math.floor(minutesUntil / 60);
+  const mins = minutesUntil % 60;
+  if (hours < 24) {
+    return mins > 0 ? `em ${hours}h ${mins}min` : `em ${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `em ${days}d ${remHours}h` : `em ${days}d`;
+}
+
+export function buildReminderMessage(
+  params: {
+    customerName: string;
+    dateIso: string;
+    startTime: string;
+    serviceNames: string[];
+    template?: string;
+    leadMinutes?: ReminderLeadMinutes;
+  },
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): string {
+  const rawTemplate = (params.template ?? '').trim() || DEFAULT_REMINDER_TEMPLATE;
+  const dateObj = parseIsoDate(params.dateIso);
+  const weekday = WEEKDAY_NAMES_SHORT[dateObj.getDay()];
+  const dateFormatted = `${formatDateShortPt(params.dateIso)} (${weekday})`;
+  const servicesText = params.serviceNames.join(' + ');
+  const leadText = getReminderLeadLabel(normalizeReminderLeadMinutes(params.leadMinutes));
+
+  return rawTemplate
+    .replace(/\{nome\}/gi, params.customerName.trim() || 'cliente')
+    .replace(/\{data\}/gi, dateFormatted)
+    .replace(/\{horario\}/gi, params.startTime)
+    .replace(/\{servicos\}/gi, servicesText)
+    .replace(/\{barbeiro\}/gi, profile.barberName)
+    .replace(/\{endereco\}/gi, profile.addressShort)
+    .replace(/\{antecedencia\}/gi, leadText);
+}
+
+export function buildClientReminderWhatsAppUrl(phone: string, message: string): string {
+  const digits = normalizePhoneDigits(phone);
+  const fullNumber = digits.startsWith('55') && digits.length >= 12 ? digits : `55${digits}`;
+  return `https://wa.me/${fullNumber}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildGoogleCalendarUrl(
+  params: {
+    serviceNames: string[];
+    dateIso: string;
+    startTime: string;
+    durationMin: number;
+    totalPriceReais: number;
+    reminderText?: string;
+  },
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): string {
+  const startDate = buildBookingStartDate(params.dateIso, params.startTime);
+  const endDate = new Date(startDate.getTime() + params.durationMin * 60_000);
+
+  const fmt = (dt: Date) => {
+    const y = dt.getFullYear();
+    const mo = String(dt.getMonth() + 1).padStart(2, '0');
+    const da = String(dt.getDate()).padStart(2, '0');
+    const ho = String(dt.getHours()).padStart(2, '0');
+    const mi = String(dt.getMinutes()).padStart(2, '0');
+    return `${y}${mo}${da}T${ho}${mi}00`;
+  };
+
+  const title = `${params.serviceNames.join(' + ')} — ${profile.brandName}`;
+  const detailsParts = [
+    `Agendamento com ${profile.barberName}`,
+    `Serviços: ${params.serviceNames.join(', ')}`,
+    `Valor: R$ ${params.totalPriceReais.toFixed(2).replace('.', ',')}`,
+    `WhatsApp: ${profile.whatsappDisplay}`,
+  ];
+  if (params.reminderText?.trim()) {
+    detailsParts.push('', params.reminderText.trim());
+  }
+
+  const query = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: title,
+    dates: `${fmt(startDate)}/${fmt(endDate)}`,
+    details: detailsParts.join('\n'),
+    location: profile.address,
+  });
+
+  return `https://calendar.google.com/calendar/render?${query.toString()}`;
+}
+
 export function downloadBookingIcs(
   params: {
     bookingId: string;
@@ -394,13 +533,13 @@ export function downloadBookingIcs(
     startTime: string;
     durationMin: number;
     totalPriceReais: number;
+    includeAlarm?: boolean;
+    reminderLeadMinutes?: ReminderLeadMinutes;
+    reminderMessage?: string;
   },
   profile: ShopProfileData = DEFAULT_SHOP_PROFILE
 ): void {
-  const [year, month, day] = params.dateIso.split('-').map(Number);
-  const [hour, minute] = params.startTime.split(':').map(Number);
-
-  const startDate = new Date(year, month - 1, day, hour, minute, 0);
+  const startDate = buildBookingStartDate(params.dateIso, params.startTime);
   const endDate = new Date(startDate.getTime() + params.durationMin * 60_000);
 
   const formatIcsLocal = (dt: Date) => {
@@ -412,9 +551,23 @@ export function downloadBookingIcs(
     return `${y}${mo}${da}T${ho}${mi}00`;
   };
 
+  const escapeIcsText = (raw: string) =>
+    raw.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/;/g, '\\;').replace(/,/g, '\\,');
+
+  const includeAlarm = params.includeAlarm !== false;
+  const leadMin = normalizeReminderLeadMinutes(params.reminderLeadMinutes);
+  const alarmTrigger = leadMin === 1440 ? '-P1D' : `-PT${leadMin}M`;
+  const alarmDescription = params.reminderMessage?.trim()
+    ? escapeIcsText(params.reminderMessage.trim())
+    : escapeIcsText(`Lembrete do seu horário na ${profile.brandName}`);
+
   const nowStamp = formatIcsLocal(new Date());
-  const summary = `${params.serviceNames.join(' + ')} — ${profile.brandName}`;
-  const description = `Agendamento com ${profile.barberName}\\nServiços: ${params.serviceNames.join(', ')}\\nValor: R$ ${params.totalPriceReais.toFixed(2).replace('.', ',')}\\nWhatsApp: ${profile.whatsappDisplay}`;
+  const summary = escapeIcsText(`${params.serviceNames.join(' + ')} — ${profile.brandName}`);
+  const description = escapeIcsText(
+    `Agendamento com ${profile.barberName}\nServiços: ${params.serviceNames.join(', ')}\nValor: R$ ${params.totalPriceReais.toFixed(2).replace('.', ',')}\nWhatsApp: ${profile.whatsappDisplay}${
+      params.reminderMessage?.trim() ? `\n\n${params.reminderMessage.trim()}` : ''
+    }`
+  );
 
   const icsLines = [
     'BEGIN:VCALENDAR',
@@ -429,12 +582,16 @@ export function downloadBookingIcs(
     `DTEND:${formatIcsLocal(endDate)}`,
     `SUMMARY:${summary}`,
     `DESCRIPTION:${description}`,
-    `LOCATION:${profile.address}`,
-    'BEGIN:VALARM',
-    'TRIGGER:-PT30M',
-    'ACTION:DISPLAY',
-    `DESCRIPTION:Lembrete do seu horário na ${profile.brandName}`,
-    'END:VALARM',
+    `LOCATION:${escapeIcsText(profile.address)}`,
+    ...(includeAlarm
+      ? [
+          'BEGIN:VALARM',
+          `TRIGGER:${alarmTrigger}`,
+          'ACTION:DISPLAY',
+          `DESCRIPTION:${alarmDescription}`,
+          'END:VALARM',
+        ]
+      : []),
     'END:VEVENT',
     'END:VCALENDAR',
   ].join('\r\n');

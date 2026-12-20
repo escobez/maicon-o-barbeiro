@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
+  BellRing,
+  Clock,
   CreditCard,
   Eye,
   EyeOff,
@@ -20,9 +23,17 @@ import {
 } from '../data/catalog';
 import { saveShopConfig, saveShopProfile } from '../services/firestoreService';
 import {
+  buildReminderMessage,
+  DEFAULT_REMINDER_TEMPLATE,
+  getReminderLeadLabel,
+  normalizeReminderLeadMinutes,
   NOTICE_PRESETS,
   NOTICE_TONE_META,
+  REMINDER_LEAD_OPTIONS,
+  REMINDER_TEMPLATE_TOKENS,
+  toIsoDate,
   type NoticeTone,
+  type ReminderLeadMinutes,
   type ShopConfigData,
 } from '../utils/scheduling';
 import { NoticeBannerStrip, NoticeToneIcon } from './NoticeBannerStrip';
@@ -52,6 +63,27 @@ export function AdminSiteCustomizer({
   const [noticeTone, setNoticeTone] = useState<NoticeTone>(shopConfig.noticeTone ?? 'info');
   const [noticeLabel, setNoticeLabel] = useState<string>(shopConfig.noticeLabel ?? '');
   const [noticeText, setNoticeText] = useState<string>(shopConfig.notice ?? '');
+
+  // Pre-appointment reminder fields
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(
+    shopConfig.reminderEnabled !== false
+  );
+  const [reminderLeadMinutes, setReminderLeadMinutes] = useState<ReminderLeadMinutes>(
+    normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes)
+  );
+  const [reminderTemplate, setReminderTemplate] = useState<string>(
+    shopConfig.reminderMessageTemplate?.trim() || DEFAULT_REMINDER_TEMPLATE
+  );
+  const [barberPreAlertEnabled, setBarberPreAlertEnabled] = useState<boolean>(
+    shopConfig.barberPreAlertEnabled !== false
+  );
+  const [browserNotifState, setBrowserNotifState] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
+  const reminderTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Storefront copy & footer fields
   const [cortesTitle, setCortesTitle] = useState(shopProfile.cortesTitle);
@@ -83,6 +115,10 @@ export function AdminSiteCustomizer({
     setNoticeTone(shopConfig.noticeTone ?? 'info');
     setNoticeLabel(shopConfig.noticeLabel ?? '');
     setNoticeText(shopConfig.notice ?? '');
+    setReminderEnabled(shopConfig.reminderEnabled !== false);
+    setReminderLeadMinutes(normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes));
+    setReminderTemplate(shopConfig.reminderMessageTemplate?.trim() || DEFAULT_REMINDER_TEMPLATE);
+    setBarberPreAlertEnabled(shopConfig.barberPreAlertEnabled !== false);
   }, [shopConfig]);
 
   useEffect(() => {
@@ -103,6 +139,68 @@ export function AdminSiteCustomizer({
     setAboutQuote(shopProfile.aboutQuote);
     setAboutImageUrl(shopProfile.aboutImageUrl);
   }, [shopProfile]);
+
+  const sampleTomorrowIso = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return toIsoDate(d);
+  }, []);
+
+  const reminderPreview = useMemo(
+    () =>
+      buildReminderMessage(
+        {
+          customerName: 'Carlos Silva',
+          dateIso: sampleTomorrowIso,
+          startTime: '15:00',
+          serviceNames: ['Corte Degradê', 'Barba'],
+          template: reminderTemplate,
+          leadMinutes: reminderLeadMinutes,
+        },
+        shopProfile
+      ),
+    [reminderTemplate, reminderLeadMinutes, sampleTomorrowIso, shopProfile]
+  );
+
+  const handleInsertReminderToken = (token: string) => {
+    const el = reminderTextareaRef.current;
+    if (!el) {
+      setReminderTemplate((prev) =>
+        `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${token}`.slice(0, 500)
+      );
+      return;
+    }
+    const start = el.selectionStart ?? reminderTemplate.length;
+    const end = el.selectionEnd ?? reminderTemplate.length;
+    const next = `${reminderTemplate.slice(0, start)}${token}${reminderTemplate.slice(end)}`.slice(
+      0,
+      500
+    );
+    setReminderTemplate(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      const pos = Math.min(start + token.length, next.length);
+      el.setSelectionRange(pos, pos);
+    });
+  };
+
+  const handleRequestBrowserNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setBrowserNotifState('unsupported');
+      return;
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setBrowserNotifState(result);
+      if (result === 'granted') {
+        onNotify('Notificações do navegador ativadas para alertas de próximos cortes!');
+      } else if (result === 'denied') {
+        onNotify('Notificações bloqueadas pelo navegador. Você pode liberar nas configurações do site.');
+      }
+    } catch {
+      onNotify('Não foi possível ativar notificações neste navegador.');
+    }
+  };
 
   const handleApplyPreset = (preset: (typeof NOTICE_PRESETS)[number]) => {
     setNoticeTone(preset.tone);
@@ -141,6 +239,12 @@ export function AdminSiteCustomizer({
       return;
     }
 
+    const trimmedReminderTemplate = reminderTemplate.trim().slice(0, 500);
+    if (reminderEnabled && trimmedReminderTemplate.length === 0) {
+      setErrorMsg('Escreva a mensagem de lembrete antes do corte ou desative os lembretes antes de salvar.');
+      return;
+    }
+
     const trimmedAboutStory = aboutStory.trim().slice(0, 800);
     const trimmedAboutQuote = aboutQuote.trim().slice(0, 220);
     const trimmedAboutImage = aboutImageUrl.trim();
@@ -163,6 +267,10 @@ export function AdminSiteCustomizer({
         noticeEnabled: noticeEnabled && trimmedNotice.length > 0,
         noticeTone,
         noticeLabel: noticeLabel.trim().slice(0, 30),
+        reminderEnabled,
+        reminderLeadMinutes,
+        reminderMessageTemplate: trimmedReminderTemplate || DEFAULT_REMINDER_TEMPLATE,
+        barberPreAlertEnabled,
       };
 
       const nextProfile: ShopProfileData = {
@@ -394,7 +502,201 @@ export function AdminSiteCustomizer({
         )}
       </section>
 
-      {/* 2. QUEM SOMOS (HISTÓRIA DA BARBEARIA) */}
+      {/* 2. AVISOS E LEMBRETES DE ANTECEDÊNCIA ANTES DO CORTE */}
+      <section
+        id="lembretes-section"
+        className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <BellRing className="w-4 h-4 text-[#111215]" aria-hidden="true" />
+              <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                Avisos e Lembretes Antes do Corte
+              </h2>
+            </div>
+            <p className="text-xs text-[#71717A] mt-0.5">
+              Defina a antecedência e personalize a mensagem de lembrete para o cliente e os alertas no painel.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={reminderEnabled}
+            onClick={() => setReminderEnabled((prev) => !prev)}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap border transition-colors self-start sm:self-center cursor-pointer ${
+              reminderEnabled
+                ? 'bg-[#16A34A] text-white border-[#16A34A] hover:bg-[#15803D]'
+                : 'bg-[#F4F5F7] text-[#52525B] border-[#E5E7EB] hover:text-[#111215]'
+            }`}
+          >
+            {reminderEnabled ? (
+              <>
+                <Bell className="w-4 h-4" />
+                Lembretes ativos
+              </>
+            ) : (
+              <>
+                <EyeOff className="w-4 h-4" />
+                Desativado
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Lead Time Selector */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[#52525B]" aria-hidden="true" />
+              Antecedência antes do corte
+            </p>
+            <span className="text-xs text-[#52525B]">
+              Configurado: <strong className="text-[#111215]">{getReminderLeadLabel(reminderLeadMinutes)}</strong>
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {REMINDER_LEAD_OPTIONS.map((opt) => {
+              const active = reminderLeadMinutes === opt.minutes;
+              return (
+                <button
+                  key={opt.minutes}
+                  type="button"
+                  onClick={() => setReminderLeadMinutes(opt.minutes)}
+                  className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#111215] text-white border-[#111215]'
+                      : 'bg-white text-[#3F3F46] border-[#E5E7EB] hover:border-[#A1A1AA]'
+                  }`}
+                >
+                  {opt.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Barber Alert Controls */}
+        <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <p className="text-xs sm:text-sm font-semibold text-[#111215]">
+              Alerta antecipado no painel do barbeiro
+            </p>
+            <p className="text-xs text-[#71717A]">
+              Destaca os próximos clientes na Agenda e avisa com som e notificação quando faltar {getReminderLeadLabel(reminderLeadMinutes).replace(' antes', '')}.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={barberPreAlertEnabled}
+              onClick={() => setBarberPreAlertEnabled((prev) => !prev)}
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border whitespace-nowrap transition-colors cursor-pointer ${
+                barberPreAlertEnabled
+                  ? 'bg-[#111215] text-white border-[#111215]'
+                  : 'bg-white text-[#52525B] border-[#D4D4D8]'
+              }`}
+            >
+              {barberPreAlertEnabled ? 'Alerta ligado' : 'Alerta desligado'}
+            </button>
+
+            {browserNotifState !== 'unsupported' && (
+              <button
+                type="button"
+                disabled={browserNotifState === 'granted'}
+                onClick={() => void handleRequestBrowserNotifications()}
+                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border whitespace-nowrap inline-flex items-center gap-1.5 transition-colors ${
+                  browserNotifState === 'granted'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 cursor-default'
+                    : browserNotifState === 'denied'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 cursor-pointer'
+                    : 'bg-white text-[#111215] border-[#D4D4D8] hover:border-[#111215] cursor-pointer'
+                }`}
+              >
+                <Bell className="w-3.5 h-3.5 shrink-0" />
+                {browserNotifState === 'granted'
+                  ? 'Notificação ativa'
+                  : browserNotifState === 'denied'
+                  ? 'Bloqueada no navegador'
+                  : 'Ativar no navegador'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Editable Reminder Message Template */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="custom-reminder-template"
+              className="block text-xs font-semibold text-[#111215]"
+            >
+              Mensagem de lembrete para o cliente (editável)
+            </label>
+            <span className="text-[11px] font-mono tabular-nums text-[#71717A]">
+              {reminderTemplate.length}/500
+            </span>
+          </div>
+
+          {/* 1-Tap Variable Insertion Buttons */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#71717A] mr-1">Inserir automático:</span>
+            {REMINDER_TEMPLATE_TOKENS.map((item) => (
+              <button
+                key={item.token}
+                type="button"
+                onClick={() => handleInsertReminderToken(item.token)}
+                className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E5E7EB] bg-[#FAFAFB] hover:border-[#111215] hover:bg-white text-xs font-medium text-[#111215] whitespace-nowrap transition-colors cursor-pointer"
+              >
+                + {item.label}
+              </button>
+            ))}
+          </div>
+
+          <textarea
+            ref={reminderTextareaRef}
+            id="custom-reminder-template"
+            rows={3}
+            maxLength={500}
+            value={reminderTemplate}
+            onChange={(e) => setReminderTemplate(e.target.value)}
+            placeholder={DEFAULT_REMINDER_TEMPLATE}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none resize-y"
+          />
+
+          {/* Live Preview */}
+          <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-3.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#71717A]">
+              <span className="font-semibold text-[#52525B]">
+                Pré-visualização para o cliente (exemplo)
+              </span>
+              <span className="font-mono tabular-nums">Carlos Silva · 15:00</span>
+            </div>
+            <p className="text-xs sm:text-sm text-[#27272A] leading-relaxed whitespace-pre-wrap">
+              {reminderPreview}
+            </p>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setReminderTemplate(DEFAULT_REMINDER_TEMPLATE);
+                setErrorMsg('');
+              }}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Restaurar mensagem padrão
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. QUEM SOMOS (HISTÓRIA DA BARBEARIA) */}
       <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>

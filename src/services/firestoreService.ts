@@ -2,20 +2,21 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   getDocs,
   getDocsFromServer,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   DEFAULT_MONTHLY_PLANS,
   DEFAULT_SERVICES,
@@ -26,9 +27,11 @@ import {
   type ShopProfileData,
 } from '../data/catalog';
 import {
+  DEFAULT_REMINDER_TEMPLATE,
   DEFAULT_SHOP_CONFIG,
   makeSlotId,
   normalizePhoneDigits,
+  normalizeReminderLeadMinutes,
   type NoticeTone,
   type ShopConfigData,
 } from '../utils/scheduling';
@@ -62,6 +65,7 @@ export interface BookingRecord {
   slotIds: string[];
   barberName: string;
   status: BookingStatus;
+  reminderSentAt?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -146,18 +150,21 @@ function parseShopConfigDoc(data: Record<string, unknown>): ShopConfigData {
     noticeLabel: typeof data.noticeLabel === 'string' ? data.noticeLabel : '',
     soundAlerts:
       typeof data.soundAlerts === 'boolean' ? data.soundAlerts : DEFAULT_SHOP_CONFIG.soundAlerts,
+    reminderEnabled:
+      typeof data.reminderEnabled === 'boolean'
+        ? data.reminderEnabled
+        : DEFAULT_SHOP_CONFIG.reminderEnabled,
+    reminderLeadMinutes: normalizeReminderLeadMinutes(data.reminderLeadMinutes),
+    reminderMessageTemplate:
+      typeof data.reminderMessageTemplate === 'string' &&
+      data.reminderMessageTemplate.trim().length > 0
+        ? data.reminderMessageTemplate
+        : DEFAULT_REMINDER_TEMPLATE,
+    barberPreAlertEnabled:
+      typeof data.barberPreAlertEnabled === 'boolean'
+        ? data.barberPreAlertEnabled
+        : DEFAULT_SHOP_CONFIG.barberPreAlertEnabled,
   };
-}
-
-export async function fetchShopConfig(): Promise<ShopConfigData> {
-  try {
-    const snap = await getDoc(doc(db, 'shopConfig', 'main'));
-    if (!snap.exists()) return DEFAULT_SHOP_CONFIG;
-    return parseShopConfigDoc(snap.data());
-  } catch (error) {
-    console.warn('Could not read shopConfig/main, using defaults:', error);
-    return DEFAULT_SHOP_CONFIG;
-  }
 }
 
 export function subscribeShopConfig(onData: (config: ShopConfigData) => void): Unsubscribe {
@@ -182,6 +189,9 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
     const cleanNotice = (config.notice ?? '').trim().slice(0, 200);
     const cleanLabel = (config.noticeLabel ?? '').trim().slice(0, 30);
     const tone = parseNoticeTone(config.noticeTone);
+    const cleanTemplate = (config.reminderMessageTemplate ?? DEFAULT_REMINDER_TEMPLATE)
+      .trim()
+      .slice(0, 500);
 
     const payload: Record<string, unknown> = {
       openDays: config.openDays.slice(0, 7),
@@ -193,6 +203,10 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
       noticeTone: tone,
       noticeLabel: cleanLabel,
       soundAlerts: config.soundAlerts !== false,
+      reminderEnabled: config.reminderEnabled !== false,
+      reminderLeadMinutes: normalizeReminderLeadMinutes(config.reminderLeadMinutes),
+      reminderMessageTemplate: cleanTemplate || DEFAULT_REMINDER_TEMPLATE,
+      barberPreAlertEnabled: config.barberPreAlertEnabled !== false,
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'shopConfig', 'main'), payload);
@@ -288,17 +302,6 @@ function parseShopProfileDoc(d: Record<string, unknown>): ShopProfileData {
         ? d.aboutImageUrl
         : DEFAULT_SHOP_PROFILE.aboutImageUrl,
   };
-}
-
-export async function fetchShopProfile(): Promise<ShopProfileData> {
-  try {
-    const snap = await getDoc(doc(db, 'shopProfile', 'main'));
-    if (!snap.exists()) return DEFAULT_SHOP_PROFILE;
-    return parseShopProfileDoc(snap.data());
-  } catch (error) {
-    console.warn('Could not read shopProfile/main, using defaults:', error);
-    return DEFAULT_SHOP_PROFILE;
-  }
 }
 
 export function subscribeShopProfile(onData: (profile: ShopProfileData) => void): Unsubscribe {
@@ -403,28 +406,6 @@ function parseServiceDoc(id: string, data: Record<string, unknown>): BarbershopS
     active: data.active !== false,
     sortOrder: Number(data.sortOrder ?? 99),
   };
-}
-
-export async function fetchServicesCatalog(includeInactive = false): Promise<{
-  items: BarbershopService[];
-  isCustom: boolean;
-}> {
-  try {
-    const q = includeInactive
-      ? query(collection(db, 'services'), limit(100))
-      : query(collection(db, 'services'), where('active', '==', true), limit(100));
-    const snap = await getDocs(q);
-    if (snap.empty) {
-      return { items: DEFAULT_SERVICES, isCustom: false };
-    }
-    const items = snap.docs
-      .map((d) => parseServiceDoc(d.id, d.data()))
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    return { items, isCustom: true };
-  } catch (error) {
-    console.warn('Could not fetch dynamic services, falling back to defaults:', error);
-    return { items: DEFAULT_SERVICES, isCustom: false };
-  }
 }
 
 export function subscribeServicesCatalog(
@@ -581,28 +562,6 @@ function parsePlanDoc(id: string, data: Record<string, unknown>): MonthlyPlan {
     active: data.active !== false,
     sortOrder: Number(data.sortOrder ?? 99),
   };
-}
-
-export async function fetchPlansCatalog(includeInactive = false): Promise<{
-  items: MonthlyPlan[];
-  isCustom: boolean;
-}> {
-  try {
-    const q = includeInactive
-      ? query(collection(db, 'plans'), limit(30))
-      : query(collection(db, 'plans'), where('active', '==', true), limit(30));
-    const snap = await getDocs(q);
-    if (snap.empty) {
-      return { items: DEFAULT_MONTHLY_PLANS, isCustom: false };
-    }
-    const items = snap.docs
-      .map((d) => parsePlanDoc(d.id, d.data()))
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    return { items, isCustom: true };
-  } catch (error) {
-    console.warn('Could not fetch dynamic plans, falling back to defaults:', error);
-    return { items: DEFAULT_MONTHLY_PLANS, isCustom: false };
-  }
 }
 
 export function subscribePlansCatalog(
@@ -904,6 +863,10 @@ function parseBookingDoc(id: string, data: Record<string, unknown>): BookingReco
     slotIds: Array.isArray(data.slotIds) ? data.slotIds.map(String) : [],
     barberName: String(data.barberName ?? DEFAULT_SHOP_PROFILE.barberName),
     status: (data.status as BookingStatus) || 'confirmed',
+    reminderSentAt:
+      typeof data.reminderSentAt === 'string' && data.reminderSentAt.trim().length > 0
+        ? data.reminderSentAt
+        : undefined,
     createdAt: data.createdAt as Timestamp | undefined,
     updatedAt: data.updatedAt as Timestamp | undefined,
   };
@@ -914,7 +877,7 @@ export function subscribeAllAdminBookings(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'bookings';
-  const q = query(collection(db, path), limit(200));
+  const q = query(collection(db, path), orderBy('date', 'desc'), limit(200));
   return onSnapshot(
     q,
     (snap) => {
@@ -923,30 +886,6 @@ export function subscribeAllAdminBookings(
         const byDate = a.date.localeCompare(b.date);
         return byDate !== 0 ? byDate : a.startTime.localeCompare(b.startTime);
       });
-      onData(items);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (wrapped) {
-        if (onError) onError(wrapped as Error);
-      }
-    }
-  );
-}
-
-export function subscribeAdminBookingsForDate(
-  dateIso: string,
-  onData: (bookings: BookingRecord[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
-  const path = 'bookings';
-  const q = query(collection(db, path), where('date', '==', dateIso), limit(80));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const items = snap.docs.map((d) => parseBookingDoc(d.id, d.data()));
-      items.sort((a, b) => a.startTime.localeCompare(b.startTime));
       onData(items);
     },
     (error) => {
@@ -976,6 +915,23 @@ export async function updateBookingStatus(
       }
     }
     await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function markBookingReminderSent(
+  bookingId: string,
+  sentIso = new Date().toISOString()
+): Promise<string> {
+  const path = `bookings/${bookingId}`;
+  const cleanIso = sentIso.slice(0, 40);
+  try {
+    await updateDoc(doc(db, 'bookings', bookingId), {
+      reminderSentAt: cleanIso,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanIso;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1065,7 +1021,7 @@ export interface GalleryPhotoRecord {
 export async function fetchGalleryPhotos(): Promise<GalleryPhotoRecord[]> {
   const path = 'galleryPhotos';
   try {
-    const q = query(collection(db, path), limit(40));
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(40));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => {
@@ -1165,6 +1121,7 @@ export async function uploadAdminPhotoDataUrl(
   dataUrl: string,
   customLabel?: string
 ): Promise<GalleryPhotoRecord> {
+  const { auth } = await import('../firebaseAuth');
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Faça login com sua conta Google autorizada para enviar fotos.');
@@ -1217,6 +1174,7 @@ export async function uploadAdminPhoto(
   file: File,
   customLabel?: string
 ): Promise<GalleryPhotoRecord> {
+  const { auth } = await import('../firebaseAuth');
   const user = auth.currentUser;
   if (!user) {
     throw new Error('Faça login com sua conta Google autorizada para enviar fotos.');

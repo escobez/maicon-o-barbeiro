@@ -15,12 +15,15 @@ import {
   Ban,
   Bell,
   BellOff,
+  BellRing,
   Calendar,
   Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Edit3,
   Loader2,
   Lock,
   LogOut,
@@ -28,6 +31,7 @@ import {
   MessageCircle,
   Save,
   Scissors,
+  Send,
   Settings,
   ShieldCheck,
   Store,
@@ -35,9 +39,11 @@ import {
   Unlock,
   UserPlus,
   UserX,
+  X,
   XCircle,
 } from 'lucide-react';
-import { auth, db, googleProvider } from '../firebase';
+import { db } from '../firebase';
+import { auth, googleProvider } from '../firebaseAuth';
 import {
   formatCurrency,
   formatDuration,
@@ -52,6 +58,7 @@ import {
   blockEntireDay,
   blockTimeSlot,
   fetchAuthorizedAdminEmails,
+  markBookingReminderSent,
   removeAuthorizedAdminEmail,
   saveShopConfig,
   subscribeAllAdminBookings,
@@ -67,10 +74,17 @@ import {
   type SlotRecord,
 } from '../services/firestoreService';
 import {
+  buildClientReminderWhatsAppUrl,
   buildClientWhatsAppUrl,
+  buildReminderMessage,
+  DEFAULT_REMINDER_TEMPLATE,
   formatDateLongPt,
+  formatTimeRemainingPt,
   getAllDayTimeSlots,
+  getMinutesUntilBooking,
+  getReminderLeadLabel,
   makeSlotId,
+  normalizeReminderLeadMinutes,
   parseIsoDate,
   timeToMinutes,
   toIsoDate,
@@ -85,13 +99,11 @@ interface AdminPanelProps {
   shopProfile: ShopProfileData;
   shopConfig: ShopConfigData;
   services: BarbershopService[];
-  servicesIsCustom: boolean;
   plans: MonthlyPlan[];
-  plansIsCustom: boolean;
   onProfileUpdated: (next: ShopProfileData) => void;
   onConfigUpdated: (next: ShopConfigData) => void;
-  onServicesUpdated: (next: BarbershopService[], isCustom: boolean) => void;
-  onPlansUpdated: (next: MonthlyPlan[], isCustom: boolean) => void;
+  onServicesUpdated: (next: BarbershopService[]) => void;
+  onPlansUpdated: (next: MonthlyPlan[]) => void;
   onBackToCatalog: () => void;
 }
 
@@ -166,6 +178,9 @@ function playBookingChime(): void {
       osc.start(now + idx * 0.14);
       osc.stop(now + idx * 0.14 + 0.3);
     });
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 650);
   } catch {
     // Browser autoplay policies may block audio before user gesture
   }
@@ -175,9 +190,7 @@ export function AdminPanel({
   shopProfile,
   shopConfig,
   services,
-  servicesIsCustom,
   plans,
-  plansIsCustom,
   onProfileUpdated,
   onConfigUpdated,
   onServicesUpdated,
@@ -213,14 +226,20 @@ export function AdminPanel({
 
   // Full admin catalog (includes hidden services/plans without racing App.tsx's public active-only listener)
   const [adminServices, setAdminServices] = useState<BarbershopService[]>(services);
-  const [adminServicesIsCustom, setAdminServicesIsCustom] = useState<boolean>(servicesIsCustom);
   const [adminPlans, setAdminPlans] = useState<MonthlyPlan[]>(plans);
-  const [adminPlansIsCustom, setAdminPlansIsCustom] = useState<boolean>(plansIsCustom);
 
   // Track known booking IDs to play a subtle chime only when a new booking arrives live
   const knownBookingIdsRef = useRef<Set<string> | null>(null);
   const soundAlertsRef = useRef<boolean>(shopConfig.soundAlerts !== false);
   const toastTimerRef = useRef<number | null>(null);
+
+  // Pre-appointment reminder monitor state (local 30s tick, zero extra Firestore reads)
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
+  const [reminderModal, setReminderModal] = useState<{
+    booking: BookingRecord;
+    message: string;
+  } | null>(null);
+  const notifiedPreAlertIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
@@ -229,6 +248,14 @@ export function AdminPanel({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!authReady || !isAdminUser) return;
+    const timer = window.setInterval(() => {
+      setNowTick(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [authReady, isAdminUser]);
 
   useEffect(() => {
     setDraftConfig(shopConfig);
@@ -297,21 +324,13 @@ export function AdminPanel({
       .catch(() => setAdminEmails([]))
       .finally(() => setLoadingEmails(false));
 
-    const unsubAdminServices = subscribeServicesCatalog(true, ({ items, isCustom }) => {
+    const unsubAdminServices = subscribeServicesCatalog(true, ({ items }) => {
       setAdminServices(items);
-      setAdminServicesIsCustom(isCustom);
-      onServicesUpdated(
-        items.filter((s) => s.active !== false),
-        isCustom
-      );
+      onServicesUpdated(items.filter((s) => s.active !== false));
     });
-    const unsubAdminPlans = subscribePlansCatalog(true, ({ items, isCustom }) => {
+    const unsubAdminPlans = subscribePlansCatalog(true, ({ items }) => {
       setAdminPlans(items);
-      setAdminPlansIsCustom(isCustom);
-      onPlansUpdated(
-        items.filter((p) => p.active !== false),
-        isCustom
-      );
+      onPlansUpdated(items.filter((p) => p.active !== false));
     });
 
     return () => {
@@ -449,12 +468,12 @@ export function AdminPanel({
     return map;
   }, [slots]);
 
-  const todayIso = useMemo(() => toIsoDate(new Date()), []);
+  const todayIso = useMemo(() => toIsoDate(new Date(nowTick)), [nowTick]);
   const tomorrowIso = useMemo(() => {
-    const d = new Date();
+    const d = new Date(nowTick);
     d.setDate(d.getDate() + 1);
     return toIsoDate(d);
-  }, []);
+  }, [nowTick]);
 
   const visibleBookings = useMemo(() => {
     if (activeTab === 'bloqueios' || agendaScope === 'day') {
@@ -513,6 +532,133 @@ export function AdminPanel({
       daysCount,
     };
   }, [visibleBookings, allBookings, todayIso, slots, allDayTimes]);
+
+  const reminderEnabled = shopConfig.reminderEnabled !== false;
+  const barberPreAlertEnabled = shopConfig.barberPreAlertEnabled !== false;
+  const reminderLeadMinutes = normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes);
+  const reminderLeadLabel = getReminderLeadLabel(reminderLeadMinutes);
+  const reminderTemplate =
+    shopConfig.reminderMessageTemplate?.trim() || DEFAULT_REMINDER_TEMPLATE;
+
+  const upcomingDueReminders = useMemo(() => {
+    if (!reminderEnabled) return [];
+    const now = new Date(nowTick);
+    return allBookings
+      .filter((b) => b.status === 'confirmed')
+      .map((booking) => ({
+        booking,
+        minutesUntil: getMinutesUntilBooking(booking.date, booking.startTime, now),
+        isSent: Boolean(booking.reminderSentAt),
+      }))
+      .filter((item) => item.minutesUntil >= -5 && item.minutesUntil <= reminderLeadMinutes)
+      .sort((a, b) => a.minutesUntil - b.minutesUntil);
+  }, [allBookings, nowTick, reminderEnabled, reminderLeadMinutes]);
+
+  // Trigger subtle chime + optional browser Notification once per upcoming appointment entering the window
+  useEffect(() => {
+    if (!authReady || !isAdminUser || !reminderEnabled || !barberPreAlertEnabled) return;
+    const newlyDue = upcomingDueReminders.filter(
+      (item) => item.minutesUntil >= 0 && !notifiedPreAlertIdsRef.current.has(item.booking.id)
+    );
+    if (newlyDue.length === 0) return;
+
+    for (const item of newlyDue) {
+      notifiedPreAlertIdsRef.current.add(item.booking.id);
+    }
+
+    if (soundAlertsRef.current) {
+      playBookingChime();
+    }
+
+    const nextUp = newlyDue[0];
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'granted'
+    ) {
+      try {
+        new Notification(
+          `Próximo corte ${formatTimeRemainingPt(nextUp.minutesUntil)}`,
+          {
+            body: `${nextUp.booking.customerName} às ${nextUp.booking.startTime} · ${nextUp.booking.serviceNames.join(' + ')}`,
+          }
+        );
+      } catch {
+        // Ignore notification errors in restricted browser contexts
+      }
+    }
+  }, [authReady, isAdminUser, reminderEnabled, barberPreAlertEnabled, upcomingDueReminders]);
+
+  const openExternalLink = (url: string) => {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleOpenReminderEditor = (booking: BookingRecord) => {
+    const prefilled = buildReminderMessage(
+      {
+        customerName: booking.customerName,
+        dateIso: booking.date,
+        startTime: booking.startTime,
+        serviceNames: booking.serviceNames,
+        template: reminderTemplate,
+        leadMinutes: reminderLeadMinutes,
+      },
+      shopProfile
+    );
+    setReminderModal({ booking, message: prefilled });
+  };
+
+  const handleSendBookingReminder = async (booking: BookingRecord, customMessage?: string) => {
+    const finalText = (
+      customMessage ??
+      buildReminderMessage(
+        {
+          customerName: booking.customerName,
+          dateIso: booking.date,
+          startTime: booking.startTime,
+          serviceNames: booking.serviceNames,
+          template: reminderTemplate,
+          leadMinutes: reminderLeadMinutes,
+        },
+        shopProfile
+      )
+    ).trim();
+
+    if (!finalText) {
+      showToast('Escreva uma mensagem antes de abrir o WhatsApp.');
+      return;
+    }
+
+    const url = buildClientReminderWhatsAppUrl(booking.customerPhone, finalText);
+    openExternalLink(url);
+    setReminderModal(null);
+
+    setActionBusyId(booking.id);
+    try {
+      await markBookingReminderSent(booking.id);
+      showToast(`Lembrete aberto no WhatsApp e registrado para ${booking.customerName}.`);
+    } catch {
+      showToast('WhatsApp aberto! Não foi possível registrar o status na nuvem agora.');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleJumpToReminderSettings = () => {
+    setActiveTab('personalizar');
+    window.setTimeout(() => {
+      document.getElementById('lembretes-section')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 240);
+  };
 
   const handleStatusChange = async (booking: BookingRecord, next: BookingStatus) => {
     setActionBusyId(booking.id);
@@ -936,7 +1082,109 @@ export function AdminPanel({
               >
             {/* ==================== TAB 1: AGENDA GERAL E POR DIA ==================== */}
             {activeTab === 'agenda' && (
-              <section className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden">
+              <div className="space-y-4">
+                {/* Upcoming Pre-Appointment Barber Alert & Client Reminder Queue */}
+                {reminderEnabled && barberPreAlertEnabled && upcomingDueReminders.length > 0 && (
+                  <section
+                    aria-label="Próximos cortes na janela de antecedência"
+                    className="rounded-2xl border border-[#F59E0B]/40 bg-[#FFFBEB] p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-start gap-2.5">
+                        <BellRing
+                          className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <h2 className="font-display text-sm sm:text-base font-bold text-[#78350F]">
+                            Próximos cortes ({reminderLeadLabel})
+                          </h2>
+                          <p className="text-xs text-[#92400E]">
+                            {upcomingDueReminders.length}{' '}
+                            {upcomingDueReminders.length === 1
+                              ? 'cliente está chegando na janela de aviso'
+                              : 'clientes estão chegando na janela de aviso'}
+                            . Envie o lembrete em 1 toque pelo WhatsApp.
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleJumpToReminderSettings}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#F59E0B]/40 text-xs font-semibold text-[#78350F] hover:bg-[#FEF3C7] whitespace-nowrap self-start sm:self-center cursor-pointer"
+                      >
+                        Editar mensagem padrão
+                      </button>
+                    </div>
+
+                    <div className="divide-y divide-[#F59E0B]/20 bg-white rounded-xl border border-[#F59E0B]/30 overflow-hidden">
+                      {upcomingDueReminders.map(({ booking, minutesUntil, isSent }) => (
+                        <div
+                          key={booking.id}
+                          className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                              <span className="font-mono tabular-nums font-bold text-[#111215]">
+                                {booking.startTime}
+                              </span>
+                              <span className="text-[#D4D4D8]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-display font-bold text-[#111215] truncate">
+                                {booking.customerName}
+                              </span>
+                              <span className="text-[#D4D4D8]" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="font-mono tabular-nums text-xs font-semibold text-[#B45309] inline-flex items-center gap-1">
+                                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                                {formatTimeRemainingPt(minutesUntil)}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#52525B] truncate">
+                              {formatShortBrDate(booking.date)} · {booking.serviceNames.join(' + ')}
+                              {isSent && (
+                                <span className="text-[#16A34A] font-semibold">
+                                  {' '}
+                                  · Lembrete enviado
+                                </span>
+                              )}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={actionBusyId === booking.id}
+                              onClick={() => void handleSendBookingReminder(booking)}
+                              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                                isSent
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-[#16A34A] text-white hover:bg-[#15803D]'
+                              }`}
+                            >
+                              <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                              {isSent ? 'Reenviar lembrete' : 'Enviar lembrete'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenReminderEditor(booking)}
+                              aria-label={`Editar mensagem de lembrete para ${booking.customerName}`}
+                              className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              Editar
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                <section className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden">
                 <div className="px-5 py-4 border-b border-[#F0F1F3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-base font-bold text-[#111215]">
@@ -980,16 +1228,25 @@ export function AdminPanel({
                       ))}
                     </div>
 
+                    <button
+                      type="button"
+                      onClick={handleJumpToReminderSettings}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] hover:border-[#111215] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                    >
+                      <BellRing className="w-3.5 h-3.5 text-[#52525B]" aria-hidden="true" />
+                      <span>Avisos ({reminderLeadLabel.replace(' antes', '')})</span>
+                    </button>
+
                     <span className="hidden md:inline-flex items-center gap-1.5 text-xs text-[#71717A]">
                       {shopConfig.soundAlerts !== false ? (
                         <>
                           <Bell className="w-3.5 h-3.5 text-[#16A34A]" />
-                          Alerta ligado
+                          Som ligado
                         </>
                       ) : (
                         <>
                           <BellOff className="w-3.5 h-3.5 text-[#A1A1AA]" />
-                          Alerta desligado
+                          Som desligado
                         </>
                       )}
                     </span>
@@ -1100,6 +1357,11 @@ export function AdminPanel({
                                 {b.customerBirthDate && (
                                   <span>Nasc: {b.customerBirthDate}</span>
                                 )}
+                                {b.reminderSentAt && (
+                                  <span className="font-sans font-semibold text-[#16A34A]">
+                                    · Lembrete enviado
+                                  </span>
+                                )}
                               </div>
 
                               {b.notes && (
@@ -1112,22 +1374,50 @@ export function AdminPanel({
 
                           {/* Row Actions */}
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <a
-                              href={buildClientWhatsAppUrl(
-                                b.customerPhone,
-                                b.customerName,
-                                b.date,
-                                b.startTime,
-                                b.serviceNames,
-                                shopProfile
-                              )}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#16A34A] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#15803D] transition-colors"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5" />
-                              WhatsApp
-                            </a>
+                            {b.status === 'confirmed' && reminderEnabled ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void handleSendBookingReminder(b)}
+                                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                                    b.reminderSentAt
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                                      : 'bg-[#16A34A] text-white hover:bg-[#15803D]'
+                                  }`}
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  {b.reminderSentAt ? 'Lembrado' : 'Lembrar'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleOpenReminderEditor(b)}
+                                  title="Personalizar mensagem de aviso para este cliente"
+                                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E5E7EB] text-[#111215] bg-white hover:bg-[#F4F5F7] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Editar aviso
+                                </button>
+                              </>
+                            ) : (
+                              <a
+                                href={buildClientWhatsAppUrl(
+                                  b.customerPhone,
+                                  b.customerName,
+                                  b.date,
+                                  b.startTime,
+                                  b.serviceNames,
+                                  shopProfile
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#16A34A] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#15803D] transition-colors"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                WhatsApp
+                              </a>
+                            )}
 
                             {b.status !== 'completed' && b.status !== 'cancelled' && (
                               <button
@@ -1175,6 +1465,7 @@ export function AdminPanel({
                   </div>
                 )}
               </section>
+              </div>
             )}
 
             {/* ==================== TAB 2: BLOQUEAR HORÁRIOS ==================== */}
@@ -1280,75 +1571,50 @@ export function AdminPanel({
               <AdminPhotoManager
                 shopProfile={shopProfile}
                 services={adminServices}
-                servicesIsCustom={adminServicesIsCustom}
                 onProfileChanged={onProfileUpdated}
-                onServicesChanged={(next, isCustom) => {
+                onServicesChanged={(next) => {
                   setAdminServices(next);
-                  setAdminServicesIsCustom(isCustom);
-                  onServicesUpdated(
-                    next.filter((s) => s.active !== false),
-                    isCustom
-                  );
+                  onServicesUpdated(next.filter((s) => s.active !== false));
                 }}
                 onBackToCatalog={onBackToCatalog}
                 onNotify={showToast}
               />
             )}
 
-            {/* ==================== TAB 4: SERVIÇOS & PLANOS ==================== */}
+            {/* ==================== TAB 5: SERVIÇOS & PLANOS ==================== */}
             {activeTab === 'catalogo' && (
               <AdminCatalogManager
                 mode="catalog"
                 services={adminServices}
-                servicesIsCustom={adminServicesIsCustom}
                 plans={adminPlans}
-                plansIsCustom={adminPlansIsCustom}
                 shopProfile={shopProfile}
-                onServicesChanged={(next, isCustom) => {
+                onServicesChanged={(next) => {
                   setAdminServices(next);
-                  setAdminServicesIsCustom(isCustom);
-                  onServicesUpdated(
-                    next.filter((s) => s.active !== false),
-                    isCustom
-                  );
+                  onServicesUpdated(next.filter((s) => s.active !== false));
                 }}
-                onPlansChanged={(next, isCustom) => {
+                onPlansChanged={(next) => {
                   setAdminPlans(next);
-                  setAdminPlansIsCustom(isCustom);
-                  onPlansUpdated(
-                    next.filter((p) => p.active !== false),
-                    isCustom
-                  );
+                  onPlansUpdated(next.filter((p) => p.active !== false));
                 }}
                 onProfileChanged={onProfileUpdated}
                 onNotify={showToast}
               />
             )}
 
-            {/* ==================== TAB 5: DADOS E FOTOS DA LOJA ==================== */}
+            {/* ==================== TAB 6: DADOS E FOTOS DA LOJA ==================== */}
             {activeTab === 'loja' && (
               <AdminCatalogManager
                 mode="profile"
                 services={adminServices}
-                servicesIsCustom={adminServicesIsCustom}
                 plans={adminPlans}
-                plansIsCustom={adminPlansIsCustom}
                 shopProfile={shopProfile}
-                onServicesChanged={(next, isCustom) => {
+                onServicesChanged={(next) => {
                   setAdminServices(next);
-                  setAdminServicesIsCustom(isCustom);
-                  onServicesUpdated(
-                    next.filter((s) => s.active !== false),
-                    isCustom
-                  );
+                  onServicesUpdated(next.filter((s) => s.active !== false));
                 }}
-                onPlansChanged={(next, isCustom) => {
+                onPlansChanged={(next) => {
                   setAdminPlans(next);
-                  setAdminPlansIsCustom(isCustom);
-                  onPlansUpdated(
-                    next.filter((p) => p.active !== false),
-                    isCustom
-                  );
+                  onPlansUpdated(next.filter((p) => p.active !== false));
                 }}
                 onProfileChanged={onProfileUpdated}
                 onNotify={showToast}
@@ -1673,6 +1939,98 @@ export function AdminPanel({
           </div>
         )}
       </main>
+
+      {/* Per-Client Editable Reminder Modal */}
+      {reminderModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setReminderModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reminder-modal-title"
+            className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="reminder-modal-title"
+                  className="font-display text-base sm:text-lg font-bold text-[#111215]"
+                >
+                  Personalizar aviso antes do corte
+                </h3>
+                <p className="text-xs text-[#71717A] mt-0.5 font-mono tabular-nums">
+                  {reminderModal.booking.customerName} · {formatShortBrDate(reminderModal.booking.date)} às{' '}
+                  {reminderModal.booking.startTime}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderModal(null)}
+                aria-label="Fechar janela"
+                className="w-10 h-10 rounded-full hover:bg-[#F4F5F7] flex items-center justify-center text-[#52525B] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <label
+                  htmlFor="single-reminder-message"
+                  className="font-semibold text-[#111215]"
+                >
+                  Mensagem para este cliente
+                </label>
+                <span className="font-mono tabular-nums text-[#71717A]">
+                  {reminderModal.message.length}/500
+                </span>
+              </div>
+              <textarea
+                id="single-reminder-message"
+                rows={4}
+                maxLength={500}
+                value={reminderModal.message}
+                onChange={(e) =>
+                  setReminderModal((prev) =>
+                    prev ? { ...prev, message: e.target.value } : prev
+                  )
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none resize-y"
+              />
+              <p className="text-[11px] text-[#71717A]">
+                Esta edição vale apenas para este envio. Para mudar o texto padrão de todos os clientes, use a aba Personalizar Site.
+              </p>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setReminderModal(null)}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#E5E7EB] text-sm font-semibold text-[#52525B] hover:bg-[#F4F5F7] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={reminderModal.message.trim().length === 0}
+                onClick={() =>
+                  void handleSendBookingReminder(
+                    reminderModal.booking,
+                    reminderModal.message
+                  )
+                }
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-sm font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+                Enviar no WhatsApp
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

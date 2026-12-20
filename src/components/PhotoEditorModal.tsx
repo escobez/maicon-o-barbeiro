@@ -42,21 +42,6 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
-export function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('Não foi possível ler o arquivo de imagem.'));
-      }
-    };
-    reader.onerror = () => reject(new Error('Erro ao ler a imagem selecionada.'));
-    reader.readAsDataURL(file);
-  });
-}
-
 export function PhotoEditorModal({
   sourceUrl,
   title = 'Ajustar e Recortar Foto',

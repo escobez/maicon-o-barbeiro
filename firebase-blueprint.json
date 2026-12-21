@@ -61,6 +61,7 @@
         "reminderLeadMinutes": { "type": "number", "enum": [30, 60, 120, 1440] },
         "reminderMessageTemplate": { "type": "string", "minLength": 0, "maxLength": 500 },
         "barberPreAlertEnabled": { "type": "boolean" },
+        "dateOverrides": { "type": "array", "description": "Bounded list (max 30) of date-specific operating hour overrides." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["openDays", "openHour", "closeHour", "slotIntervalMin", "updatedAt"]

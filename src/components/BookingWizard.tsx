@@ -45,6 +45,7 @@ import {
   formatDateLongPt,
   formatDateShortPt,
   getAllDayTimeSlots,
+  getEffectiveScheduleForDate,
   getNextOpenDateIso,
   getReminderLeadLabel,
   getRequiredSlotTimes,
@@ -74,12 +75,13 @@ function getUpcomingOpenDates(config: ShopConfigData, count = 10): string[] {
   const today = new Date();
   const todayIso = toIsoDate(today);
   const nowMin = today.getHours() * 60 + today.getMinutes();
-  const closeMin = timeToMinutes(config.closeHour);
   const cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 12, 0, 0);
 
   for (let i = 0; i < 45 && results.length < count; i++) {
     const iso = toIsoDate(cursor);
-    if (isDateOpen(iso, config)) {
+    const schedule = getEffectiveScheduleForDate(iso, config);
+    if (schedule.isOpen) {
+      const closeMin = timeToMinutes(schedule.closeHour);
       if (iso !== todayIso || nowMin < closeMin - 30) {
         results.push(iso);
       }
@@ -186,15 +188,17 @@ export function BookingWizard({
     [occupiedSlots]
   );
 
-  const dayIsOpen = useMemo(
-    () => isDateOpen(selectedDate, shopConfig),
+  const selectedDaySchedule = useMemo(
+    () => getEffectiveScheduleForDate(selectedDate, shopConfig),
     [selectedDate, shopConfig]
   );
 
+  const dayIsOpen = selectedDaySchedule.isOpen;
+
   const availableTimeSlots = useMemo(() => {
     if (!dayIsOpen) return [];
-    const allTimes = getAllDayTimeSlots(shopConfig);
-    const closeMin = timeToMinutes(shopConfig.closeHour);
+    const allTimes = getAllDayTimeSlots(shopConfig, selectedDate);
+    const closeMin = timeToMinutes(selectedDaySchedule.closeHour);
     const durationNeeded = Math.max(shopConfig.slotIntervalMin, totalDuration || 30);
 
     const now = new Date();
@@ -209,7 +213,7 @@ export function BookingWizard({
       const required = getRequiredSlotTimes(startTime, durationNeeded, shopConfig);
       return required.every((t) => !occupiedSlotIds.has(makeSlotId(selectedDate, t)));
     });
-  }, [dayIsOpen, shopConfig, totalDuration, selectedDate, occupiedSlotIds]);
+  }, [dayIsOpen, shopConfig, selectedDaySchedule, totalDuration, selectedDate, occupiedSlotIds]);
 
   // Clear selected time if another client books it in real time or duration expands
   useEffect(() => {
@@ -809,6 +813,7 @@ export function BookingWizard({
                   const weekday = WEEKDAY_NAMES_SHORT[dt.getDay()];
                   const dayShort = formatDateShortPt(iso);
                   const active = selectedDate === iso;
+                  const daySched = getEffectiveScheduleForDate(iso, shopConfig);
                   return (
                     <button
                       key={iso}
@@ -819,7 +824,7 @@ export function BookingWizard({
                         setSelectedTime('');
                         setFormError('');
                       }}
-                      className={`min-h-[56px] min-w-[72px] px-3 py-2 rounded-xl border flex flex-col items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                      className={`min-h-[56px] min-w-[76px] px-3 py-2 rounded-xl border flex flex-col items-center justify-center shrink-0 transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#111215] text-white border-[#111215]'
                           : 'bg-[#FAFAFB] text-[#111215] border-[#E5E7EB] hover:border-[#A1A1AA]'
@@ -835,6 +840,15 @@ export function BookingWizard({
                       <span className="font-mono tabular-nums text-sm font-bold mt-0.5">
                         {dayShort}
                       </span>
+                      {daySched.isSpecial && (
+                        <span
+                          className={`text-[10px] font-mono font-semibold mt-0.5 ${
+                            active ? 'text-emerald-300' : 'text-[#16A34A]'
+                          }`}
+                        >
+                          {daySched.openHour}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -853,6 +867,19 @@ export function BookingWizard({
                   </span>
                 </div>
 
+                {selectedDaySchedule.isSpecial && selectedDaySchedule.isOpen && (
+                  <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] px-3.5 py-2.5 text-xs text-[#111215] flex items-center gap-2">
+                    <Clock className="w-3.5 h-3.5 text-[#16A34A] shrink-0" aria-hidden="true" />
+                    <span>
+                      <strong className="font-semibold">Horário especial nesta data:</strong>{' '}
+                      <span className="font-mono tabular-nums font-semibold">
+                        {selectedDaySchedule.openHour} às {selectedDaySchedule.closeHour}
+                      </span>
+                      {selectedDaySchedule.label ? ` · ${selectedDaySchedule.label}` : ''}
+                    </span>
+                  </div>
+                )}
+
                 {slotNotice && (
                   <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800 flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -864,6 +891,7 @@ export function BookingWizard({
                   <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-5 text-center space-y-1">
                     <p className="text-sm font-semibold text-[#111215]">
                       Barbearia fechada nesta data
+                      {selectedDaySchedule.label ? ` · ${selectedDaySchedule.label}` : ''}
                     </p>
                     <p className="text-xs text-[#71717A]">
                       Selecione um dos dias disponíveis acima para ver os horários livres.

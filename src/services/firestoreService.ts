@@ -32,6 +32,7 @@ import {
   makeSlotId,
   normalizePhoneDigits,
   normalizeReminderLeadMinutes,
+  type DateScheduleOverride,
   type NoticeTone,
   type ShopConfigData,
 } from '../utils/scheduling';
@@ -127,6 +128,38 @@ function parseNoticeTone(val: unknown): NoticeTone {
   return 'info';
 }
 
+function sanitizeDateOverrides(raw: unknown): DateScheduleOverride[] {
+  if (!Array.isArray(raw)) return [];
+  const byDate = new Map<string, DateScheduleOverride>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const date = typeof rec.date === 'string' ? rec.date.trim() : '';
+    const openHour = typeof rec.openHour === 'string' ? rec.openHour.trim() : '';
+    const closeHour = typeof rec.closeHour === 'string' ? rec.closeHour.trim() : '';
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !/^\d{2}:\d{2}$/.test(openHour) ||
+      !/^\d{2}:\d{2}$/.test(closeHour)
+    ) {
+      continue;
+    }
+    const cleanLabel =
+      typeof rec.label === 'string' ? rec.label.trim().slice(0, 60) : '';
+    const entry: DateScheduleOverride = {
+      date,
+      isOpen: rec.isOpen !== false,
+      openHour,
+      closeHour,
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+    };
+    byDate.set(date, entry);
+  }
+  return Array.from(byDate.values())
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(0, 30);
+}
+
 // --- Shop Config ---
 function parseShopConfigDoc(data: Record<string, unknown>): ShopConfigData {
   const notice = typeof data.notice === 'string' ? data.notice : '';
@@ -164,6 +197,7 @@ function parseShopConfigDoc(data: Record<string, unknown>): ShopConfigData {
       typeof data.barberPreAlertEnabled === 'boolean'
         ? data.barberPreAlertEnabled
         : DEFAULT_SHOP_CONFIG.barberPreAlertEnabled,
+    dateOverrides: sanitizeDateOverrides(data.dateOverrides),
   };
 }
 
@@ -192,6 +226,7 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
     const cleanTemplate = (config.reminderMessageTemplate ?? DEFAULT_REMINDER_TEMPLATE)
       .trim()
       .slice(0, 500);
+    const cleanOverrides = sanitizeDateOverrides(config.dateOverrides ?? []);
 
     const payload: Record<string, unknown> = {
       openDays: config.openDays.slice(0, 7),
@@ -207,6 +242,7 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
       reminderLeadMinutes: normalizeReminderLeadMinutes(config.reminderLeadMinutes),
       reminderMessageTemplate: cleanTemplate || DEFAULT_REMINDER_TEMPLATE,
       barberPreAlertEnabled: config.barberPreAlertEnabled !== false,
+      dateOverrides: cleanOverrides,
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'shopConfig', 'main'), payload);

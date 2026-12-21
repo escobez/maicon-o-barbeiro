@@ -121,13 +121,24 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDateOverride(item) {
+      return item is map &&
+        item.keys().hasAll(['date', 'isOpen', 'openHour', 'closeHour']) &&
+        item.keys().hasOnly(['date', 'isOpen', 'openHour', 'closeHour', 'label']) &&
+        item.date is string && item.date.size() == 10 && item.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        item.isOpen is bool &&
+        item.openHour is string && item.openHour.size() == 5 && item.openHour.matches('^[0-9]{2}:[0-9]{2}$') &&
+        item.closeHour is string && item.closeHour.size() == 5 && item.closeHour.matches('^[0-9]{2}:[0-9]{2}$') &&
+        (!('label' in item) || (item.label is string && item.label.size() <= 60));
+    }
+
     function isValidShopConfig(data) {
       return data.keys().hasAll(['openDays', 'openHour', 'closeHour', 'slotIntervalMin', 'updatedAt']) &&
         data.keys().hasOnly([
           'openDays', 'openHour', 'closeHour', 'slotIntervalMin',
           'notice', 'noticeEnabled', 'noticeTone', 'noticeLabel',
           'soundAlerts', 'reminderEnabled', 'reminderLeadMinutes',
-          'reminderMessageTemplate', 'barberPreAlertEnabled', 'updatedAt'
+          'reminderMessageTemplate', 'barberPreAlertEnabled', 'dateOverrides', 'updatedAt'
         ]) &&
         data.openDays is list && data.openDays.size() >= 1 && data.openDays.size() <= 7 &&
         data.openDays[0] is int && data.openDays[0] >= 0 && data.openDays[0] <= 6 &&
@@ -143,6 +154,11 @@ service cloud.firestore {
         (!('reminderLeadMinutes' in data) || (data.reminderLeadMinutes is int && data.reminderLeadMinutes in [30, 60, 120, 1440])) &&
         (!('reminderMessageTemplate' in data) || (data.reminderMessageTemplate is string && data.reminderMessageTemplate.size() <= 500)) &&
         (!('barberPreAlertEnabled' in data) || data.barberPreAlertEnabled is bool) &&
+        (!('dateOverrides' in data) || (
+          data.dateOverrides is list &&
+          data.dateOverrides.size() <= 30 &&
+          (data.dateOverrides.size() == 0 || isValidDateOverride(data.dateOverrides[0]))
+        )) &&
         data.updatedAt is timestamp;
     }
 
@@ -340,7 +356,7 @@ service cloud.firestore {
             'openDays', 'openHour', 'closeHour', 'slotIntervalMin',
             'notice', 'noticeEnabled', 'noticeTone', 'noticeLabel',
             'soundAlerts', 'reminderEnabled', 'reminderLeadMinutes',
-            'reminderMessageTemplate', 'barberPreAlertEnabled', 'updatedAt'
+            'reminderMessageTemplate', 'barberPreAlertEnabled', 'dateOverrides', 'updatedAt'
           ])
         );
       allow delete: if false;

@@ -17,6 +17,7 @@ import {
   BellOff,
   BellRing,
   Calendar,
+  CalendarClock,
   Camera,
   Check,
   CheckCircle2,
@@ -29,6 +30,7 @@ import {
   LogOut,
   Megaphone,
   MessageCircle,
+  Plus,
   Save,
   Scissors,
   Send,
@@ -78,9 +80,11 @@ import {
   buildClientWhatsAppUrl,
   buildReminderMessage,
   DEFAULT_REMINDER_TEMPLATE,
+  expandDateRangeIso,
   formatDateLongPt,
   formatTimeRemainingPt,
   getAllDayTimeSlots,
+  getEffectiveScheduleForDate,
   getMinutesUntilBooking,
   getReminderLeadLabel,
   makeSlotId,
@@ -89,6 +93,7 @@ import {
   timeToMinutes,
   toIsoDate,
   WEEKDAY_NAMES_SHORT,
+  type DateScheduleOverride,
   type ShopConfigData,
 } from '../utils/scheduling';
 import { AdminCatalogManager } from './AdminCatalogManager';
@@ -216,6 +221,17 @@ export function AdminPanel({
   // Config editor draft
   const [draftConfig, setDraftConfig] = useState<ShopConfigData>(shopConfig);
   const [savingConfig, setSavingConfig] = useState(false);
+
+  // Special date schedule overrides form
+  const [overrideStartDate, setOverrideStartDate] = useState<string>(() => toIsoDate(new Date()));
+  const [overrideEndDate, setOverrideEndDate] = useState<string>('');
+  const [overrideIsOpen, setOverrideIsOpen] = useState<boolean>(true);
+  const [overrideOpenHour, setOverrideOpenHour] = useState<string>('05:30');
+  const [overrideCloseHour, setOverrideCloseHour] = useState<string>(
+    () => shopConfig.closeHour || '20:00'
+  );
+  const [overrideLabel, setOverrideLabel] = useState<string>('');
+  const [savingOverride, setSavingOverride] = useState<boolean>(false);
 
   // Authorized Admin Emails state
   const [adminEmails, setAdminEmails] = useState<AdminEmailRecord[]>([]);
@@ -460,7 +476,15 @@ export function AdminPanel({
     setSelectedDate(toIsoDate(d));
   };
 
-  const allDayTimes = useMemo(() => getAllDayTimeSlots(shopConfig), [shopConfig]);
+  const selectedDaySchedule = useMemo(
+    () => getEffectiveScheduleForDate(selectedDate, shopConfig),
+    [selectedDate, shopConfig]
+  );
+
+  const allDayTimes = useMemo(
+    () => getAllDayTimeSlots(shopConfig, selectedDate),
+    [shopConfig, selectedDate]
+  );
 
   const slotById = useMemo(() => {
     const map = new Map<string, SlotRecord>();
@@ -698,6 +722,7 @@ export function AdminPanel({
   };
 
   const handleBlockWholeDay = async () => {
+    if (allDayTimes.length === 0) return;
     setActionBusyId('bulk-block');
     try {
       const existingIds = new Set(slots.map((s) => s.id));
@@ -733,14 +758,183 @@ export function AdminPanel({
     }
     setSavingConfig(true);
     try {
-      await saveShopConfig(draftConfig);
-      onConfigUpdated(draftConfig);
+      const nextConfig: ShopConfigData = {
+        ...draftConfig,
+        dateOverrides: shopConfig.dateOverrides ?? [],
+      };
+      await saveShopConfig(nextConfig);
+      onConfigUpdated(nextConfig);
+      setDraftConfig(nextConfig);
       showToast('Configurações de funcionamento salvas com sucesso.');
     } catch {
       showToast('Erro ao salvar configurações.');
     } finally {
       setSavingConfig(false);
     }
+  };
+
+  const handleSaveDateOverride = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(overrideStartDate)) {
+      showToast('Escolha uma data inicial válida.');
+      return;
+    }
+    const endIso = overrideEndDate.trim() || overrideStartDate;
+    if (endIso < overrideStartDate) {
+      showToast('A data final precisa ser igual ou posterior à data inicial.');
+      return;
+    }
+
+    const startMs = parseIsoDate(overrideStartDate).getTime();
+    const endMs = parseIsoDate(endIso).getTime();
+    const totalDaysRequested = Math.round((endMs - startMs) / 86_400_000) + 1;
+    if (totalDaysRequested > 14) {
+      showToast('Você pode aplicar até 14 dias seguidos por vez.');
+      return;
+    }
+
+    const datesToApply = expandDateRangeIso(overrideStartDate, endIso, 14);
+    if (datesToApply.length === 0) {
+      showToast('Intervalo de datas inválido.');
+      return;
+    }
+
+    const openHourVal = overrideIsOpen ? overrideOpenHour : shopConfig.openHour;
+    const closeHourVal = overrideIsOpen ? overrideCloseHour : shopConfig.closeHour;
+    if (overrideIsOpen && timeToMinutes(openHourVal) >= timeToMinutes(closeHourVal)) {
+      showToast('O horário de fechamento precisa ser depois da abertura.');
+      return;
+    }
+
+    const existingMap = new Map<string, DateScheduleOverride>();
+    for (const item of shopConfig.dateOverrides ?? []) {
+      existingMap.set(item.date, item);
+    }
+
+    const cleanLabel = overrideLabel.trim().slice(0, 60);
+    for (const dateIso of datesToApply) {
+      existingMap.set(dateIso, {
+        date: dateIso,
+        isOpen: overrideIsOpen,
+        openHour: openHourVal,
+        closeHour: closeHourVal,
+        ...(cleanLabel ? { label: cleanLabel } : {}),
+      });
+    }
+
+    if (existingMap.size > 30) {
+      showToast('Limite de 30 datas especiais atingido. Remova datas antigas primeiro.');
+      return;
+    }
+
+    const nextOverrides = Array.from(existingMap.values()).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    );
+    const nextConfig: ShopConfigData = {
+      ...shopConfig,
+      dateOverrides: nextOverrides,
+    };
+
+    setSavingOverride(true);
+    try {
+      await saveShopConfig(nextConfig);
+      onConfigUpdated(nextConfig);
+      setDraftConfig((prev) => ({ ...prev, dateOverrides: nextOverrides }));
+      setOverrideEndDate('');
+      setOverrideLabel('');
+      if (datesToApply.length === 1) {
+        showToast(
+          overrideIsOpen
+            ? `Horário especial salvo para ${formatDateLongPt(datesToApply[0])} (${openHourVal} às ${closeHourVal}).`
+            : `Data ${formatDateLongPt(datesToApply[0])} marcada como fechada.`
+        );
+      } else {
+        showToast(
+          overrideIsOpen
+            ? `Horário especial (${openHourVal} às ${closeHourVal}) aplicado em ${datesToApply.length} dias!`
+            : `${datesToApply.length} dias marcados como fechados.`
+        );
+      }
+    } catch {
+      showToast('Erro ao salvar horário especial.');
+    } finally {
+      setSavingOverride(false);
+    }
+  };
+
+  const handleRemoveDateOverride = async (dateIso: string) => {
+    const nextOverrides = (shopConfig.dateOverrides ?? []).filter(
+      (item) => item.date !== dateIso
+    );
+    const nextConfig: ShopConfigData = {
+      ...shopConfig,
+      dateOverrides: nextOverrides,
+    };
+    setSavingOverride(true);
+    try {
+      await saveShopConfig(nextConfig);
+      onConfigUpdated(nextConfig);
+      setDraftConfig((prev) => ({ ...prev, dateOverrides: nextOverrides }));
+      showToast(`Horário especial de ${formatDateLongPt(dateIso)} removido.`);
+    } catch {
+      showToast('Não foi possível remover o horário especial.');
+    } finally {
+      setSavingOverride(false);
+    }
+  };
+
+  const handleClearPastOverrides = async () => {
+    const nextOverrides = (shopConfig.dateOverrides ?? []).filter(
+      (item) => item.date >= todayIso
+    );
+    const nextConfig: ShopConfigData = {
+      ...shopConfig,
+      dateOverrides: nextOverrides,
+    };
+    setSavingOverride(true);
+    try {
+      await saveShopConfig(nextConfig);
+      onConfigUpdated(nextConfig);
+      setDraftConfig((prev) => ({ ...prev, dateOverrides: nextOverrides }));
+      showToast('Datas especiais passadas removidas.');
+    } catch {
+      showToast('Erro ao limpar datas passadas.');
+    } finally {
+      setSavingOverride(false);
+    }
+  };
+
+  const handleEditDateOverride = (item: DateScheduleOverride) => {
+    setOverrideStartDate(item.date);
+    setOverrideEndDate('');
+    setOverrideIsOpen(item.isOpen);
+    setOverrideOpenHour(item.openHour || shopConfig.openHour);
+    setOverrideCloseHour(item.closeHour || shopConfig.closeHour);
+    setOverrideLabel(item.label ?? '');
+  };
+
+  const handleJumpToSpecialHours = (prefillDateIso?: string) => {
+    if (prefillDateIso) {
+      setOverrideStartDate(prefillDateIso);
+      setOverrideEndDate('');
+      const existing = shopConfig.dateOverrides?.find((o) => o.date === prefillDateIso);
+      if (existing) {
+        setOverrideIsOpen(existing.isOpen);
+        setOverrideOpenHour(existing.openHour || shopConfig.openHour);
+        setOverrideCloseHour(existing.closeHour || shopConfig.closeHour);
+        setOverrideLabel(existing.label ?? '');
+      } else {
+        setOverrideIsOpen(true);
+        setOverrideOpenHour('05:30');
+        setOverrideCloseHour(shopConfig.closeHour || '20:00');
+        setOverrideLabel('');
+      }
+    }
+    setActiveTab('config');
+    window.setTimeout(() => {
+      document
+        .getElementById('horarios-especiais-section')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   const handleAddAdminEmail = async () => {
@@ -1484,7 +1678,15 @@ export function AdminPanel({
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={actionBusyId !== null}
+                      onClick={() => handleJumpToSpecialHours(selectedDate)}
+                      className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#E5E7EB] text-[#111215] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] cursor-pointer"
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      Horário especial
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusyId !== null || allDayTimes.length === 0}
                       onClick={() => void handleBlockWholeDay()}
                       className="min-h-[38px] px-3.5 py-2 rounded-xl bg-red-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-red-700 disabled:opacity-50 cursor-pointer"
                     >
@@ -1503,55 +1705,107 @@ export function AdminPanel({
                   </div>
                 </div>
 
-                <div className="max-w-sm">
-                  <label
-                    htmlFor="block-reason"
-                    className="block text-xs font-semibold text-[#52525B] mb-1"
-                  >
-                    Motivo do bloqueio (uso interno)
-                  </label>
-                  <input
-                    id="block-reason"
-                    type="text"
-                    maxLength={120}
-                    value={blockReason}
-                    onChange={(e) => setBlockReason(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none"
-                  />
-                </div>
-
-                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5">
-                  {allDayTimes.map((timeStr) => {
-                    const sid = makeSlotId(selectedDate, timeStr);
-                    const slot = slotById.get(sid);
-                    const isBooked = slot?.kind === 'booking';
-                    const isBlocked = slot?.kind === 'blocked';
-                    const busy = actionBusyId === sid;
-
-                    return (
-                      <button
-                        key={timeStr}
-                        type="button"
-                        disabled={isBooked || busy}
-                        onClick={() => void handleToggleSlotBlock(timeStr)}
-                        className={`min-h-[58px] p-2 rounded-xl border text-center flex flex-col items-center justify-center transition-all ${
-                          isBooked
-                            ? 'bg-blue-50 border-blue-200 text-blue-800 cursor-not-allowed'
-                            : isBlocked
-                            ? 'bg-red-50 border-red-300 text-red-700 hover:bg-red-100 cursor-pointer'
-                            : 'bg-white border-[#E5E7EB] text-[#111215] hover:border-[#111215] cursor-pointer'
+                {selectedDaySchedule.isSpecial && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB]">
+                    <div className="flex items-start gap-2.5">
+                      <span
+                        className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${
+                          selectedDaySchedule.isOpen ? 'bg-emerald-600' : 'bg-red-500'
                         }`}
+                      />
+                      <div>
+                        <p className="text-xs font-bold text-[#111215]">
+                          {selectedDaySchedule.isOpen
+                            ? `Horário especial ativo nesta data: ${selectedDaySchedule.openHour} às ${selectedDaySchedule.closeHour}`
+                            : 'Data marcada como fechada em Horários Especiais'}
+                        </p>
+                        {selectedDaySchedule.label && (
+                          <p className="text-xs text-[#71717A] mt-0.5">
+                            {selectedDaySchedule.label}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToSpecialHours(selectedDate)}
+                      className="text-xs font-semibold text-[#111215] underline underline-offset-2 self-start sm:self-center cursor-pointer"
+                    >
+                      Editar horário especial
+                    </button>
+                  </div>
+                )}
+
+                {allDayTimes.length === 0 ? (
+                  <div className="p-6 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] text-center space-y-3">
+                    <p className="text-sm font-semibold text-[#111215]">
+                      A barbearia está fechada nesta data.
+                    </p>
+                    <p className="text-xs text-[#71717A] max-w-md mx-auto">
+                      Se quiser atender excepcionalmente neste dia (ex.: abrir mais cedo ou em uma segunda-feira), configure um horário especial só para esta data.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleJumpToSpecialHours(selectedDate)}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#111215] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#27272A] cursor-pointer"
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      Abrir esta data com horário especial
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="max-w-sm">
+                      <label
+                        htmlFor="block-reason"
+                        className="block text-xs font-semibold text-[#52525B] mb-1"
                       >
-                        <span className="font-mono tabular-nums text-sm font-bold">
-                          {timeStr}
-                        </span>
-                        <span className="text-[11px] font-medium mt-0.5">
-                          {isBooked ? 'Agendado' : isBlocked ? 'Bloqueado' : 'Livre'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        Motivo do bloqueio (uso interno)
+                      </label>
+                      <input
+                        id="block-reason"
+                        type="text"
+                        maxLength={120}
+                        value={blockReason}
+                        onChange={(e) => setBlockReason(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] focus:border-[#111215] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5">
+                      {allDayTimes.map((timeStr) => {
+                        const sid = makeSlotId(selectedDate, timeStr);
+                        const slot = slotById.get(sid);
+                        const isBooked = slot?.kind === 'booking';
+                        const isBlocked = slot?.kind === 'blocked';
+                        const busy = actionBusyId === sid;
+
+                        return (
+                          <button
+                            key={timeStr}
+                            type="button"
+                            disabled={isBooked || busy}
+                            onClick={() => void handleToggleSlotBlock(timeStr)}
+                            className={`min-h-[58px] p-2 rounded-xl border text-center flex flex-col items-center justify-center transition-all ${
+                              isBooked
+                                ? 'bg-blue-50 border-blue-200 text-blue-800 cursor-not-allowed'
+                                : isBlocked
+                                ? 'bg-red-50 border-red-300 text-red-700 hover:bg-red-100 cursor-pointer'
+                                : 'bg-white border-[#E5E7EB] text-[#111215] hover:border-[#111215] cursor-pointer'
+                            }`}
+                          >
+                            <span className="font-mono tabular-nums text-sm font-bold">
+                              {timeStr}
+                            </span>
+                            <span className="text-[11px] font-medium mt-0.5">
+                              {isBooked ? 'Agendado' : isBlocked ? 'Bloqueado' : 'Livre'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               </section>
             )}
 
@@ -1784,6 +2038,269 @@ export function AdminPanel({
                       </>
                     )}
                   </button>
+                </section>
+
+                {/* 1B. Horários Especiais por Data */}
+                <section
+                  id="horarios-especiais-section"
+                  className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5 scroll-mt-24"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <CalendarClock className="w-5 h-5 text-[#111215]" />
+                      <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                        Horários Especiais por Data
+                      </h2>
+                    </div>
+                    <p className="text-xs text-[#71717A] leading-relaxed">
+                      Estique ou altere o expediente apenas nas datas escolhidas (ex.: abrir às 05:30 nos dias 22, 23 e 24, abrir em uma segunda ou fechar em um feriado) sem mexer no horário padrão dos outros dias.
+                    </p>
+                  </div>
+
+                  {/* Mode toggle */}
+                  <div className="inline-flex p-1 rounded-xl bg-[#F4F5F7] border border-[#E5E7EB]">
+                    <button
+                      type="button"
+                      onClick={() => setOverrideIsOpen(true)}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        overrideIsOpen
+                          ? 'bg-[#111215] text-white shadow-xs'
+                          : 'text-[#52525B] hover:text-[#111215]'
+                      }`}
+                    >
+                      Aberto com horário especial
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOverrideIsOpen(false)}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                        !overrideIsOpen
+                          ? 'bg-[#111215] text-white shadow-xs'
+                          : 'text-[#52525B] hover:text-[#111215]'
+                      }`}
+                    >
+                      Fechado (folga / feriado)
+                    </button>
+                  </div>
+
+                  {/* Form fields */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    <div>
+                      <label
+                        htmlFor="override-start-date"
+                        className="block text-xs font-semibold text-[#52525B] mb-1"
+                      >
+                        Data inicial
+                      </label>
+                      <input
+                        id="override-start-date"
+                        type="date"
+                        value={overrideStartDate}
+                        onChange={(e) => {
+                          const nextStart = e.target.value;
+                          setOverrideStartDate(nextStart);
+                          if (overrideEndDate && overrideEndDate < nextStart) {
+                            setOverrideEndDate('');
+                          }
+                        }}
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm font-mono text-[#111215] bg-white focus:border-[#111215] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="override-end-date"
+                        className="block text-xs font-semibold text-[#52525B] mb-1"
+                      >
+                        Até a data <span className="font-normal text-[#71717A]">(opcional)</span>
+                      </label>
+                      <input
+                        id="override-end-date"
+                        type="date"
+                        min={overrideStartDate}
+                        value={overrideEndDate}
+                        onChange={(e) => setOverrideEndDate(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm font-mono text-[#111215] bg-white focus:border-[#111215] focus:outline-none"
+                      />
+                      <p className="text-[11px] text-[#71717A] mt-1">
+                        Para vários dias seguidos (ex.: 22 a 24).
+                      </p>
+                    </div>
+
+                    {overrideIsOpen && (
+                      <>
+                        <div>
+                          <label
+                            htmlFor="override-open-hour"
+                            className="block text-xs font-semibold text-[#52525B] mb-1"
+                          >
+                            Abre às
+                          </label>
+                          <input
+                            id="override-open-hour"
+                            type="time"
+                            value={overrideOpenHour}
+                            onChange={(e) => setOverrideOpenHour(e.target.value)}
+                            className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm font-mono text-[#111215] bg-white focus:border-[#111215] focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="override-close-hour"
+                            className="block text-xs font-semibold text-[#52525B] mb-1"
+                          >
+                            Fecha às
+                          </label>
+                          <input
+                            id="override-close-hour"
+                            type="time"
+                            value={overrideCloseHour}
+                            onChange={(e) => setOverrideCloseHour(e.target.value)}
+                            className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm font-mono text-[#111215] bg-white focus:border-[#111215] focus:outline-none"
+                          />
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                    <div className="flex-1 max-w-md">
+                      <label
+                        htmlFor="override-label"
+                        className="block text-xs font-semibold text-[#52525B] mb-1"
+                      >
+                        Observação curta <span className="font-normal text-[#71717A]">(opcional, aparece para o cliente)</span>
+                      </label>
+                      <input
+                        id="override-label"
+                        type="text"
+                        maxLength={60}
+                        placeholder={
+                          overrideIsOpen
+                            ? 'Ex: Especial de Natal — abertura às 05:30'
+                            : 'Ex: Feriado — retornamos amanhã'
+                        }
+                        value={overrideLabel}
+                        onChange={(e) => setOverrideLabel(e.target.value)}
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] bg-white focus:border-[#111215] focus:outline-none"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={savingOverride}
+                      onClick={() => void handleSaveDateOverride()}
+                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#111215] text-white text-sm font-bold inline-flex items-center justify-center gap-2 hover:bg-[#27272A] disabled:opacity-60 cursor-pointer shrink-0"
+                    >
+                      {savingOverride ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Salvando...
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-4 h-4" />
+                          {overrideIsOpen ? 'Aplicar horário especial' : 'Marcar como fechado'}
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Active overrides list */}
+                  <div className="pt-2 border-t border-[#F4F5F7] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#71717A]">
+                        Datas configuradas ({(shopConfig.dateOverrides ?? []).length})
+                      </p>
+                      {(shopConfig.dateOverrides ?? []).some((item) => item.date < todayIso) && (
+                        <button
+                          type="button"
+                          disabled={savingOverride}
+                          onClick={() => void handleClearPastOverrides()}
+                          className="text-xs font-semibold text-[#71717A] hover:text-[#111215] underline underline-offset-2 disabled:opacity-50 cursor-pointer"
+                        >
+                          Limpar datas passadas
+                        </button>
+                      )}
+                    </div>
+
+                    {(shopConfig.dateOverrides ?? []).length === 0 ? (
+                      <p className="text-xs text-[#71717A] py-2">
+                        Nenhuma data especial cadastrada. Todos os dias estão seguindo o horário padrão acima ({shopConfig.openHour} às {shopConfig.closeHour}).
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#F4F5F7] rounded-xl border border-[#E5E7EB] overflow-hidden">
+                        {(shopConfig.dateOverrides ?? []).map((item) => {
+                          const isPast = item.date < todayIso;
+                          return (
+                            <div
+                              key={item.date}
+                              className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-3 ${
+                                isPast ? 'bg-[#FAFAFB] opacity-70' : 'bg-white'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-bold text-[#111215] capitalize">
+                                    {formatDateLongPt(item.date)}
+                                  </span>
+                                  {isPast && (
+                                    <span className="text-[11px] font-semibold text-[#71717A]">
+                                      · Passada
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 font-semibold ${
+                                      item.isOpen ? 'text-emerald-700' : 'text-red-700'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${
+                                        item.isOpen ? 'bg-emerald-600' : 'bg-red-500'
+                                      }`}
+                                    />
+                                    {item.isOpen
+                                      ? `Aberto · ${item.openHour} às ${item.closeHour}`
+                                      : 'Fechado o dia todo'}
+                                  </span>
+                                  {item.label && (
+                                    <span className="text-[#71717A] truncate">
+                                      — {item.label}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={savingOverride}
+                                  onClick={() => handleEditDateOverride(item)}
+                                  className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] text-xs font-semibold text-[#111215] hover:bg-[#F4F5F7] inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingOverride}
+                                  onClick={() => void handleRemoveDateOverride(item.date)}
+                                  aria-label={`Remover horário especial de ${item.date}`}
+                                  className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-50 inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Remover
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </section>
 
                 {/* 2. WhatsApp Direto (Sem APIs pagas) */}

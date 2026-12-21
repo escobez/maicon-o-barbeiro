@@ -41,6 +41,22 @@ export function getReminderLeadLabel(minutes: ReminderLeadMinutes): string {
   );
 }
 
+export interface DateScheduleOverride {
+  date: string; // YYYY-MM-DD
+  isOpen: boolean;
+  openHour: string; // HH:MM
+  closeHour: string; // HH:MM
+  label?: string;
+}
+
+export interface EffectiveDaySchedule {
+  isOpen: boolean;
+  openHour: string;
+  closeHour: string;
+  isSpecial: boolean;
+  label?: string;
+}
+
 export interface ShopConfigData {
   openDays: number[];
   openHour: string;
@@ -55,6 +71,7 @@ export interface ShopConfigData {
   reminderLeadMinutes?: ReminderLeadMinutes;
   reminderMessageTemplate?: string;
   barberPreAlertEnabled?: boolean;
+  dateOverrides?: DateScheduleOverride[];
 }
 
 export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
@@ -71,6 +88,7 @@ export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
   reminderLeadMinutes: 120,
   reminderMessageTemplate: DEFAULT_REMINDER_TEMPLATE,
   barberPreAlertEnabled: true,
+  dateOverrides: [],
 };
 
 export interface NoticeToneVisual {
@@ -225,9 +243,60 @@ export function makeSlotId(dateIso: string, timeHHMM: string): string {
   return `${dateIso}_${timeHHMM.replace(':', '-')}`;
 }
 
-export function getAllDayTimeSlots(config: ShopConfigData): string[] {
-  const start = timeToMinutes(config.openHour);
-  const end = timeToMinutes(config.closeHour);
+export function getEffectiveScheduleForDate(
+  dateIso: string,
+  config: ShopConfigData
+): EffectiveDaySchedule {
+  const override = config.dateOverrides?.find((item) => item.date === dateIso);
+  if (override) {
+    return {
+      isOpen: override.isOpen,
+      openHour: override.openHour || config.openHour,
+      closeHour: override.closeHour || config.closeHour,
+      isSpecial: true,
+      label: override.label?.trim() || undefined,
+    };
+  }
+  const d = parseIsoDate(dateIso);
+  return {
+    isOpen: config.openDays.includes(d.getDay()),
+    openHour: config.openHour,
+    closeHour: config.closeHour,
+    isSpecial: false,
+  };
+}
+
+export function expandDateRangeIso(
+  startIso: string,
+  endIso?: string,
+  maxDays = 14
+): string[] {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso)) return [];
+  const finalEnd = endIso && /^\d{4}-\d{2}-\d{2}$/.test(endIso) ? endIso : startIso;
+  if (finalEnd < startIso) return [];
+
+  const result: string[] = [];
+  const cursor = parseIsoDate(startIso);
+  for (let i = 0; i < maxDays; i++) {
+    const iso = toIsoDate(cursor);
+    result.push(iso);
+    if (iso >= finalEnd) break;
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return result;
+}
+
+export function getAllDayTimeSlots(config: ShopConfigData, dateIso?: string): string[] {
+  const schedule = dateIso
+    ? getEffectiveScheduleForDate(dateIso, config)
+    : {
+        isOpen: true,
+        openHour: config.openHour,
+        closeHour: config.closeHour,
+      };
+  if (dateIso && !schedule.isOpen) return [];
+  const start = timeToMinutes(schedule.openHour);
+  const end = timeToMinutes(schedule.closeHour);
   const step = config.slotIntervalMin || 30;
   const slots: string[] = [];
   for (let t = start; t < end; t += step) {
@@ -252,19 +321,19 @@ export function getRequiredSlotTimes(
 }
 
 export function isDateOpen(dateIso: string, config: ShopConfigData): boolean {
-  const d = parseIsoDate(dateIso);
-  return config.openDays.includes(d.getDay());
+  return getEffectiveScheduleForDate(dateIso, config).isOpen;
 }
 
 export function getNextOpenDateIso(fromDate: Date, config: ShopConfigData): string {
   const cursor = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate(), 12, 0, 0);
   const todayIso = toIsoDate(cursor);
   const nowMinutes = fromDate.getHours() * 60 + fromDate.getMinutes();
-  const closeMinutes = timeToMinutes(config.closeHour);
 
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 45; i++) {
     const iso = toIsoDate(cursor);
-    if (isDateOpen(iso, config)) {
+    const schedule = getEffectiveScheduleForDate(iso, config);
+    if (schedule.isOpen) {
+      const closeMinutes = timeToMinutes(schedule.closeHour);
       if (iso !== todayIso || nowMinutes < closeMinutes - 30) {
         return iso;
       }
@@ -279,32 +348,39 @@ export function getLiveOpenStatus(config: ShopConfigData): {
   label: string;
 } {
   const now = new Date();
-  const todayDay = now.getDay();
+  const todayIso = toIsoDate(now);
+  const todaySchedule = getEffectiveScheduleForDate(todayIso, config);
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const openMin = timeToMinutes(config.openHour);
-  const closeMin = timeToMinutes(config.closeHour);
+  const openMin = timeToMinutes(todaySchedule.openHour);
+  const closeMin = timeToMinutes(todaySchedule.closeHour);
 
-  if (config.openDays.includes(todayDay) && nowMin >= openMin && nowMin < closeMin) {
+  if (todaySchedule.isOpen && nowMin >= openMin && nowMin < closeMin) {
     return {
       isOpenNow: true,
-      label: `Aberto hoje até ${config.closeHour}`,
+      label: todaySchedule.isSpecial
+        ? `Aberto hoje até ${todaySchedule.closeHour} · horário especial`
+        : `Aberto hoje até ${todaySchedule.closeHour}`,
     };
   }
 
-  if (config.openDays.includes(todayDay) && nowMin < openMin) {
+  if (todaySchedule.isOpen && nowMin < openMin) {
     return {
       isOpenNow: false,
-      label: `Abre hoje às ${config.openHour}`,
+      label: todaySchedule.isSpecial
+        ? `Abre hoje às ${todaySchedule.openHour} · horário especial`
+        : `Abre hoje às ${todaySchedule.openHour}`,
     };
   }
 
   const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0);
-  for (let i = 0; i < 7; i++) {
-    if (config.openDays.includes(cursor.getDay())) {
+  for (let i = 0; i < 14; i++) {
+    const iso = toIsoDate(cursor);
+    const nextSchedule = getEffectiveScheduleForDate(iso, config);
+    if (nextSchedule.isOpen) {
       const dayLabel = i === 0 ? 'amanhã' : WEEKDAY_NAMES_FULL[cursor.getDay()];
       return {
         isOpenNow: false,
-        label: `Fechado agora · Abre ${dayLabel.toLowerCase()} às ${config.openHour}`,
+        label: `Fechado agora · Abre ${dayLabel.toLowerCase()} às ${nextSchedule.openHour}`,
       };
     }
     cursor.setDate(cursor.getDate() + 1);

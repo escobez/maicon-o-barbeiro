@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Bell,
+  BellRing,
   Calendar,
   CalendarPlus,
   Check,
@@ -59,6 +60,13 @@ import {
   WEEKDAY_NAMES_SHORT,
   type ShopConfigData,
 } from '../utils/scheduling';
+import {
+  getBrowserNotificationState,
+  requestBrowserNotificationPermission,
+  saveClientBrowserReminder,
+  showBrowserNotification,
+  type BrowserNotificationState,
+} from '../utils/browserNotifications';
 import { ServiceImage } from './ServiceImage';
 
 interface BookingWizardProps {
@@ -122,6 +130,10 @@ export function BookingWizard({
   const [showServicePicker, setShowServicePicker] = useState<boolean>(
     selectedServiceIds.length === 0
   );
+  const [notifState, setNotifState] = useState<BrowserNotificationState>(() =>
+    getBrowserNotificationState()
+  );
+  const [notifFeedback, setNotifFeedback] = useState<string>('');
 
   // Date & Time state
   const upcomingOpenDates = useMemo(
@@ -360,6 +372,43 @@ export function BookingWizard({
       setConfirmedBooking(created);
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
+      // Save local client browser reminder so the browser notifies before the haircut
+      if (shopConfig.reminderEnabled !== false) {
+        const leadMinutes = normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes);
+        const reminderMsg = buildReminderMessage(
+          {
+            customerName: created.customerName,
+            dateIso: created.date,
+            startTime: created.startTime,
+            serviceNames: created.serviceNames,
+            template: shopConfig.reminderMessageTemplate,
+            leadMinutes,
+          },
+          shopProfile
+        );
+        saveClientBrowserReminder({
+          bookingId: created.id,
+          customerName: created.customerName,
+          dateIso: created.date,
+          startTime: created.startTime,
+          serviceNames: created.serviceNames,
+          leadMinutes,
+          message: reminderMsg,
+          createdAt: new Date().toISOString(),
+        });
+
+        const currentNotif = getBrowserNotificationState();
+        setNotifState(currentNotif);
+        if (currentNotif.permission === 'granted') {
+          void showBrowserNotification({
+            title: `Horário reservado — ${shopProfile.brandName}`,
+            body: `${created.customerName}, avisaremos você ${getReminderLeadLabel(leadMinutes)} do seu corte em ${formatDateShortPt(created.date)} às ${created.startTime}.`,
+            tag: `booking-confirmed-${created.id}`,
+            url: '/',
+          });
+        }
+      }
+
       if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
         void import('canvas-confetti')
           .then(({ default: confetti }) => {
@@ -507,18 +556,89 @@ export function BookingWizard({
               </pre>
             </div>
 
-            {/* Configured Pre-Appointment Reminder Notice */}
+            {/* Configured Pre-Appointment Reminder Notice + Browser Notification Opt-in */}
             {reminderEnabled && (
-              <div className="rounded-2xl bg-[#FAFAFB] border border-[#E5E7EB] p-4 flex items-start gap-3">
-                <Bell className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-1 text-xs text-[#52525B] leading-relaxed">
-                  <p className="font-semibold text-[#111215]">
-                    Lembrete configurado para {reminderLeadLabel}
-                  </p>
-                  <p>
-                    Salve na agenda do celular abaixo para receber o alerta automático antes do seu corte.
-                  </p>
+              <div className="rounded-2xl bg-[#FAFAFB] border border-[#E5E7EB] p-4 space-y-3">
+                <div className="flex items-start gap-3">
+                  <Bell className="w-4 h-4 text-[#111215] shrink-0 mt-0.5" aria-hidden="true" />
+                  <div className="space-y-1 text-xs text-[#52525B] leading-relaxed">
+                    <p className="font-semibold text-[#111215]">
+                      Lembrete configurado para {reminderLeadLabel}
+                    </p>
+                    <p>
+                      Ative a notificação no navegador para ser avisado antes do seu corte e, se quiser garantia mesmo com o navegador fechado, salve também na agenda do celular.
+                    </p>
+                  </div>
                 </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {notifState.permission === 'granted' ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+                        <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                        Notificação ativada neste navegador
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const sent = await showBrowserNotification({
+                            title: `Lembrete de teste — ${shopProfile.brandName}`,
+                            body:
+                              clientReminderText ||
+                              `${confirmedBooking.customerName}, seu corte está marcado para ${formatDateShortPt(confirmedBooking.date)} às ${confirmedBooking.startTime}.`,
+                            tag: `test-client-${confirmedBooking.id}`,
+                            url: '/',
+                          });
+                          setNotifFeedback(
+                            sent
+                              ? 'Notificação de teste enviada!'
+                              : 'O navegador bloqueou a notificação nesta janela.'
+                          );
+                        }}
+                        className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        Testar aviso
+                      </button>
+                    </>
+                  ) : notifState.needsIosInstall ? (
+                    <p className="text-xs text-[#52525B] bg-white rounded-xl border border-[#E5E7EB] px-3 py-2 leading-relaxed">
+                      No iPhone, toque em <strong className="text-[#111215]">Compartilhar</strong> →{' '}
+                      <strong className="text-[#111215]">Adicionar à Tela de Início</strong> para liberar notificações do navegador, ou use o botão <strong className="text-[#111215]">Agenda do celular (.ics)</strong> abaixo.
+                    </p>
+                  ) : notifState.supported ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const next = await requestBrowserNotificationPermission();
+                        setNotifState(next);
+                        if (next.permission === 'granted') {
+                          await showBrowserNotification({
+                            title: `Lembrete ativado — ${shopProfile.brandName}`,
+                            body: `Tudo certo, ${confirmedBooking.customerName}! Vamos avisar você ${reminderLeadLabel} do corte em ${formatDateShortPt(confirmedBooking.date)} às ${confirmedBooking.startTime}.`,
+                            tag: `client-optin-${confirmedBooking.id}`,
+                            url: '/',
+                          });
+                          setNotifFeedback('Notificação ativada e testada neste navegador!');
+                        } else if (next.permission === 'denied') {
+                          setNotifFeedback(
+                            'Permissão bloqueada no navegador. Libere nas configurações do site ou salve na Agenda do celular abaixo.'
+                          );
+                        }
+                      }}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <BellRing className="w-4 h-4 shrink-0" />
+                      {notifState.permission === 'denied'
+                        ? 'Notificação bloqueada no navegador'
+                        : 'Ativar notificação no navegador'}
+                    </button>
+                  ) : null}
+                </div>
+
+                {notifFeedback && (
+                  <p className="text-xs font-medium text-[#111215]">{notifFeedback}</p>
+                )}
               </div>
             )}
 

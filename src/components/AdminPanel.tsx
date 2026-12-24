@@ -24,6 +24,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   Edit3,
   Loader2,
   Lock,
@@ -96,6 +97,13 @@ import {
   type DateScheduleOverride,
   type ShopConfigData,
 } from '../utils/scheduling';
+import {
+  getBrowserNotificationState,
+  requestBrowserNotificationPermission,
+  showBrowserNotification,
+  type BrowserNotificationState,
+} from '../utils/browserNotifications';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { AdminCatalogManager } from './AdminCatalogManager';
 import { AdminPhotoManager } from './AdminPhotoManager';
 import { AdminSiteCustomizer } from './AdminSiteCustomizer';
@@ -256,6 +264,10 @@ export function AdminPanel({
     message: string;
   } | null>(null);
   const notifiedPreAlertIdsRef = useRef<Set<string>>(new Set());
+  const [browserNotifState, setBrowserNotifState] = useState<BrowserNotificationState>(() =>
+    getBrowserNotificationState()
+  );
+  const { isInstallable, isInstalled, install: triggerPwaInstall } = usePWAInstall();
 
   useEffect(() => {
     return () => {
@@ -378,6 +390,12 @@ export function AdminPanel({
             showToast(
               `Novo agendamento: ${latest.customerName} em ${formatShortBrDate(latest.date)} às ${latest.startTime}!`
             );
+            void showBrowserNotification({
+              title: 'Novo agendamento recebido!',
+              body: `${latest.customerName} · ${formatShortBrDate(latest.date)} às ${latest.startTime} (${latest.serviceNames.join(' + ')})`,
+              tag: `new-booking-${latest.id}`,
+              url: '/#admin',
+            });
           }
         }
         setAllBookings(list);
@@ -595,23 +613,47 @@ export function AdminPanel({
     }
 
     const nextUp = newlyDue[0];
-    if (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'granted'
-    ) {
-      try {
-        new Notification(
-          `Próximo corte ${formatTimeRemainingPt(nextUp.minutesUntil)}`,
-          {
-            body: `${nextUp.booking.customerName} às ${nextUp.booking.startTime} · ${nextUp.booking.serviceNames.join(' + ')}`,
-          }
-        );
-      } catch {
-        // Ignore notification errors in restricted browser contexts
-      }
-    }
+    void showBrowserNotification({
+      title: `Próximo corte ${formatTimeRemainingPt(nextUp.minutesUntil)}`,
+      body: `${nextUp.booking.customerName} às ${nextUp.booking.startTime} · ${nextUp.booking.serviceNames.join(' + ')}`,
+      tag: `barber-prealert-${nextUp.booking.id}`,
+      url: '/#admin',
+    });
   }, [authReady, isAdminUser, reminderEnabled, barberPreAlertEnabled, upcomingDueReminders]);
+
+  const handleEnableBarberNotifications = async () => {
+    const next = await requestBrowserNotificationPermission();
+    setBrowserNotifState(next);
+    if (next.permission === 'granted') {
+      if (soundAlertsRef.current) playBookingChime();
+      await showBrowserNotification({
+        title: `Notificações ativadas — ${shopProfile.brandName}`,
+        body: 'Você será avisado aqui no navegador quando chegar um novo agendamento e antes de cada corte.',
+        tag: 'barber-notif-enabled',
+        url: '/#admin',
+      });
+      showToast('Notificações do navegador ativadas com sucesso!');
+    } else if (next.permission === 'denied') {
+      showToast(
+        'Notificações bloqueadas pelo navegador. Clique no cadeado ao lado do endereço do site para liberar.'
+      );
+    }
+  };
+
+  const handleTestBarberNotification = async () => {
+    if (soundAlertsRef.current) playBookingChime();
+    const sent = await showBrowserNotification({
+      title: `Teste de alerta — ${shopProfile.brandName}`,
+      body: 'Tudo funcionando! Os avisos de novos cortes e lembretes vão aparecer assim na sua tela.',
+      tag: `barber-notif-test-${Date.now()}`,
+      url: '/#admin',
+    });
+    if (sent) {
+      showToast('Notificação de teste enviada para o navegador!');
+    } else {
+      showToast('O navegador não exibiu a notificação. Verifique se o modo Não Perturbe está desligado.');
+    }
+  };
 
   const openExternalLink = (url: string) => {
     const link = document.createElement('a');
@@ -1277,6 +1319,78 @@ export function AdminPanel({
             {/* ==================== TAB 1: AGENDA GERAL E POR DIA ==================== */}
             {activeTab === 'agenda' && (
               <div className="space-y-4">
+                {/* Browser Notifications Quick Control Bar */}
+                {(browserNotifState.supported || browserNotifState.needsIosInstall) && (
+                  <section
+                    aria-label="Notificações do navegador"
+                    className="rounded-2xl bg-white border border-[#E5E7EB] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <Bell
+                        className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          browserNotifState.permission === 'granted'
+                            ? 'text-emerald-600'
+                            : 'text-[#111215]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-[#111215]">
+                          {browserNotifState.permission === 'granted'
+                            ? 'Notificações do navegador ativas'
+                            : browserNotifState.needsIosInstall
+                            ? 'Ative notificações instalando o app no iPhone'
+                            : 'Receba avisos direto no navegador'}
+                        </p>
+                        <p className="text-xs text-[#71717A] leading-relaxed">
+                          {browserNotifState.permission === 'granted'
+                            ? `Você será notificado na tela a cada novo agendamento e ${reminderLeadLabel} de cada corte.`
+                            : browserNotifState.needsIosInstall
+                            ? 'No Safari do iPhone, toque em Compartilhar → Adicionar à Tela de Início e abra pelo ícone para liberar os avisos.'
+                            : browserNotifState.permission === 'denied'
+                            ? 'As notificações estão bloqueadas nas configurações do navegador. Libere no cadeado da barra de endereço.'
+                            : 'Avise na tela quando chegar um novo cliente e antes de cada corte, sem precisar de bot de WhatsApp.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {browserNotifState.permission === 'granted' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleTestBarberNotification()}
+                          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                        >
+                          <BellRing className="w-3.5 h-3.5" />
+                          Testar notificação
+                        </button>
+                      ) : browserNotifState.supported ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleEnableBarberNotifications()}
+                          className="min-h-[38px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                        >
+                          <BellRing className="w-3.5 h-3.5" />
+                          {browserNotifState.permission === 'denied'
+                            ? 'Tentar liberar'
+                            : 'Ativar notificações'}
+                        </button>
+                      ) : null}
+
+                      {isInstallable && !isInstalled && (
+                        <button
+                          type="button"
+                          onClick={() => void triggerPwaInstall()}
+                          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Instalar app
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )}
+
                 {/* Upcoming Pre-Appointment Barber Alert & Client Reminder Queue */}
                 {reminderEnabled && barberPreAlertEnabled && upcomingDueReminders.length > 0 && (
                   <section

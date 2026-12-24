@@ -36,6 +36,11 @@ import {
   type ReminderLeadMinutes,
   type ShopConfigData,
 } from '../utils/scheduling';
+import {
+  getBrowserNotificationState,
+  requestBrowserNotificationPermission,
+  showBrowserNotification,
+} from '../utils/browserNotifications';
 import { NoticeBannerStrip, NoticeToneIcon } from './NoticeBannerStrip';
 import { PhotoPickerField } from './PhotoPickerField';
 
@@ -79,10 +84,7 @@ export function AdminSiteCustomizer({
   );
   const [browserNotifState, setBrowserNotifState] = useState<
     NotificationPermission | 'unsupported'
-  >(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
-    return Notification.permission;
-  });
+  >(() => getBrowserNotificationState().permission);
   const reminderTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Storefront copy & footer fields
@@ -185,21 +187,39 @@ export function AdminSiteCustomizer({
   };
 
   const handleRequestBrowserNotifications = async () => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      setBrowserNotifState('unsupported');
-      return;
+    const next = await requestBrowserNotificationPermission();
+    setBrowserNotifState(next.permission);
+    if (next.permission === 'granted') {
+      await showBrowserNotification({
+        title: `Notificações ativadas — ${shopProfile.brandName}`,
+        body: 'Os alertas de novos agendamentos e lembretes de corte aparecerão aqui no navegador.',
+        tag: 'customizer-notif-enabled',
+        url: '/#admin',
+      });
+      onNotify('Notificações do navegador ativadas e testadas!');
+    } else if (next.permission === 'denied') {
+      onNotify('Notificações bloqueadas pelo navegador. Libere no cadeado da barra de endereço.');
+    } else if (!next.supported) {
+      onNotify(
+        next.needsIosInstall
+          ? 'No iPhone, adicione o site à Tela de Início (Compartilhar → Adicionar à Tela de Início) para liberar notificações.'
+          : 'Este navegador não suporta notificações.'
+      );
     }
-    try {
-      const result = await Notification.requestPermission();
-      setBrowserNotifState(result);
-      if (result === 'granted') {
-        onNotify('Notificações do navegador ativadas para alertas de próximos cortes!');
-      } else if (result === 'denied') {
-        onNotify('Notificações bloqueadas pelo navegador. Você pode liberar nas configurações do site.');
-      }
-    } catch {
-      onNotify('Não foi possível ativar notificações neste navegador.');
-    }
+  };
+
+  const handleTestBrowserNotification = async () => {
+    const sent = await showBrowserNotification({
+      title: `Teste de lembrete — ${shopProfile.brandName}`,
+      body: 'Notificação do navegador funcionando perfeitamente!',
+      tag: `customizer-notif-test-${Date.now()}`,
+      url: '/#admin',
+    });
+    onNotify(
+      sent
+        ? 'Notificação de teste enviada!'
+        : 'Não foi possível exibir a notificação. Verifique as permissões do navegador.'
+    );
   };
 
   const handleApplyPreset = (preset: (typeof NOTICE_PRESETS)[number]) => {
@@ -604,25 +624,36 @@ export function AdminSiteCustomizer({
             </button>
 
             {browserNotifState !== 'unsupported' && (
-              <button
-                type="button"
-                disabled={browserNotifState === 'granted'}
-                onClick={() => void handleRequestBrowserNotifications()}
-                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border whitespace-nowrap inline-flex items-center gap-1.5 transition-colors ${
-                  browserNotifState === 'granted'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 cursor-default'
+              <>
+                <button
+                  type="button"
+                  disabled={browserNotifState === 'granted'}
+                  onClick={() => void handleRequestBrowserNotifications()}
+                  className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border whitespace-nowrap inline-flex items-center gap-1.5 transition-colors ${
+                    browserNotifState === 'granted'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 cursor-default'
+                      : browserNotifState === 'denied'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 cursor-pointer'
+                      : 'bg-white text-[#111215] border-[#D4D4D8] hover:border-[#111215] cursor-pointer'
+                  }`}
+                >
+                  <Bell className="w-3.5 h-3.5 shrink-0" />
+                  {browserNotifState === 'granted'
+                    ? 'Notificação ativa'
                     : browserNotifState === 'denied'
-                    ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 cursor-pointer'
-                    : 'bg-white text-[#111215] border-[#D4D4D8] hover:border-[#111215] cursor-pointer'
-                }`}
-              >
-                <Bell className="w-3.5 h-3.5 shrink-0" />
-                {browserNotifState === 'granted'
-                  ? 'Notificação ativa'
-                  : browserNotifState === 'denied'
-                  ? 'Bloqueada no navegador'
-                  : 'Ativar no navegador'}
-              </button>
+                    ? 'Bloqueada no navegador'
+                    : 'Ativar no navegador'}
+                </button>
+                {browserNotifState === 'granted' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTestBrowserNotification()}
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold border border-[#D4D4D8] bg-white text-[#111215] hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
+                  >
+                    Testar
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

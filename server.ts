@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
+import { registerWebPushRoutes } from './serverPush.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -270,6 +271,9 @@ async function startServer() {
       }
     }
   );
+
+  // Web Push routes & background reminder scheduler
+  registerWebPushRoutes(app, firebaseConfig, requireAdminAuth);
 
   // Mount Vite middleware in dev or serve static dist in production
   if (process.env.NODE_ENV !== 'production') {

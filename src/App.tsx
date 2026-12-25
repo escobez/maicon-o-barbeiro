@@ -28,6 +28,7 @@ import {
   pruneExpiredClientReminders,
   registerNotificationServiceWorker,
   showBrowserNotification,
+  silentReconnectClientPush,
   type ClientBrowserReminder,
 } from './utils/browserNotifications';
 
@@ -80,6 +81,7 @@ export default function App() {
 
   useEffect(() => {
     void registerNotificationServiceWorker();
+    void silentReconnectClientPush();
   }, []);
 
   // Client pre-appointment browser notification watcher (runs locally, zero extra Firestore reads)

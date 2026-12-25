@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Bell,
+  BellRing,
   Calendar,
+  CalendarClock,
   Check,
   Clock,
   CreditCard,
@@ -9,6 +12,7 @@ import {
   Eye,
   Info,
   Instagram,
+  Loader2,
   Lock,
   MapPin,
   MessageCircle,
@@ -35,13 +39,22 @@ import {
 import {
   buildPlanWhatsAppUrl,
   getLiveOpenStatus,
+  getMinutesUntilBooking,
   isNoticeBannerVisible,
   WEEKDAY_NAMES_SHORT,
   type ShopConfigData,
 } from '../utils/scheduling';
+import { getLocalClientBookings } from '../services/firestoreService';
+import { MyBookingsModal } from './MyBookingsModal';
 import { NoticeBannerStrip } from './NoticeBannerStrip';
 import { ServiceDetailModal } from './ServiceDetailModal';
 import { ServiceImage } from './ServiceImage';
+import {
+  getBrowserNotificationState,
+  isGeneralPushLocallySubscribed,
+  subscribeGeneralAnnouncementsPush,
+  unsubscribeGeneralAnnouncementsPush,
+} from '../utils/browserNotifications';
 
 interface CatalogViewProps {
   shopProfile: ShopProfileData;
@@ -69,6 +82,54 @@ export function CatalogView({
   const [activeFilter, setActiveFilter] = useState<FilterTab>('todos');
   const [previewService, setPreviewService] = useState<BarbershopService | null>(null);
   const [minuteTick, setMinuteTick] = useState<number>(() => Math.floor(Date.now() / 60_000));
+  const [generalPushSubscribed, setGeneralPushSubscribed] = useState<boolean>(() =>
+    isGeneralPushLocallySubscribed()
+  );
+  const [generalPushBusy, setGeneralPushBusy] = useState<boolean>(false);
+  const [generalPushTip, setGeneralPushTip] = useState<string>('');
+  const [myBookingsOpen, setMyBookingsOpen] = useState<boolean>(false);
+  const [upcomingLocalCount, setUpcomingLocalCount] = useState<number>(() =>
+    getLocalClientBookings().filter(
+      (b) => b.status === 'confirmed' && getMinutesUntilBooking(b.date, b.startTime) > -30
+    ).length
+  );
+  const notifSupport = useMemo(() => getBrowserNotificationState(), []);
+
+  useEffect(() => {
+    const syncLocalBookingsCount = () => {
+      const count = getLocalClientBookings().filter(
+        (b) => b.status === 'confirmed' && getMinutesUntilBooking(b.date, b.startTime) > -30
+      ).length;
+      setUpcomingLocalCount(count);
+    };
+    syncLocalBookingsCount();
+    window.addEventListener('bmd:client-bookings-updated', syncLocalBookingsCount);
+    window.addEventListener('storage', syncLocalBookingsCount);
+    return () => {
+      window.removeEventListener('bmd:client-bookings-updated', syncLocalBookingsCount);
+      window.removeEventListener('storage', syncLocalBookingsCount);
+    };
+  }, []);
+
+  const handleToggleGeneralPush = async () => {
+    setGeneralPushBusy(true);
+    setGeneralPushTip('');
+    try {
+      if (generalPushSubscribed) {
+        await unsubscribeGeneralAnnouncementsPush();
+        setGeneralPushSubscribed(false);
+        setGeneralPushTip('Avisos gerais desativados neste aparelho.');
+      } else {
+        const res = await subscribeGeneralAnnouncementsPush();
+        if (res.ok) {
+          setGeneralPushSubscribed(true);
+        }
+        setGeneralPushTip(res.feedback);
+      }
+    } finally {
+      setGeneralPushBusy(false);
+    }
+  };
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -268,10 +329,56 @@ export function CatalogView({
               {shopProfile.welcomeText}
             </p>
 
-            <div className="mt-3.5 inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-white/95 bg-white/12 backdrop-blur-xs px-3.5 py-1.5 rounded-lg border border-white/15">
-              <Clock className="w-3.5 h-3.5 shrink-0 text-white/80" aria-hidden="true" />
-              <span>{liveStatus.label}</span>
+            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+              <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-white/95 bg-white/12 backdrop-blur-xs px-3.5 py-1.5 rounded-lg border border-white/15">
+                <Clock className="w-3.5 h-3.5 shrink-0 text-white/80" aria-hidden="true" />
+                <span>{liveStatus.label}</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setMyBookingsOpen(true)}
+                className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                  upcomingLocalCount > 0
+                    ? 'bg-white text-[#111215] border-white hover:bg-white/90 font-semibold'
+                    : 'bg-white/10 text-white/90 border-white/15 hover:bg-white/20'
+                }`}
+              >
+                <CalendarClock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Meu Agendamento
+                  {upcomingLocalCount > 0 ? ` · ${upcomingLocalCount}` : ''}
+                </span>
+              </button>
+
+              {(notifSupport.supported || notifSupport.needsIosInstall) && (
+                <button
+                  type="button"
+                  disabled={generalPushBusy}
+                  onClick={() => void handleToggleGeneralPush()}
+                  className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3.5 py-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-60 ${
+                    generalPushSubscribed
+                      ? 'bg-emerald-500/20 text-emerald-100 border-emerald-400/35 hover:bg-emerald-500/30'
+                      : 'bg-white/10 text-white/90 border-white/15 hover:bg-white/20'
+                  }`}
+                >
+                  {generalPushBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                  ) : generalPushSubscribed ? (
+                    <BellRing className="w-3.5 h-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                  ) : (
+                    <Bell className="w-3.5 h-3.5 shrink-0 text-white/80" aria-hidden="true" />
+                  )}
+                  <span>{generalPushSubscribed ? 'Avisos ativados' : 'Receber avisos'}</span>
+                </button>
+              )}
             </div>
+
+            {generalPushTip && (
+              <p className="mt-2.5 text-xs text-white/90 bg-black/45 backdrop-blur-xs px-3 py-1.5 rounded-lg border border-white/15 max-w-md leading-relaxed">
+                {generalPushTip}
+              </p>
+            )}
           </div>
         </div>
       </header>
@@ -921,6 +1028,13 @@ export function CatalogView({
         onClose={() => setPreviewService(null)}
         onToggleSelect={onToggleService}
         onBookNow={(id) => onStartBooking(id)}
+      />
+
+      <MyBookingsModal
+        open={myBookingsOpen}
+        onClose={() => setMyBookingsOpen(false)}
+        shopConfig={shopConfig}
+        shopProfile={shopProfile}
       />
     </div>
   );

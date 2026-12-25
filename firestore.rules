@@ -20,6 +20,10 @@ service cloud.firestore {
       return id is string && id.size() >= 5 && id.size() <= 120 && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
+    function isValidClientToken(tok) {
+      return tok is string && tok.size() >= 16 && tok.size() <= 64 && tok.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isSafeUrl(url) {
       return url is string && url.size() >= 1 && url.size() <= 500 && (
         url.matches('^https://.*') ||
@@ -95,7 +99,8 @@ service cloud.firestore {
           'customerName', 'customerPhone', 'customerBirthDate', 'notes',
           'serviceIds', 'serviceNames', 'totalPriceReais', 'totalDurationMin',
           'date', 'startTime', 'primarySlotId', 'slotIds', 'barberName',
-          'status', 'reminderSentAt', 'createdAt', 'updatedAt'
+          'status', 'reminderSentAt', 'clientToken', 'clientActionProof',
+          'createdAt', 'updatedAt'
         ]) &&
         data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80 &&
         data.customerPhone is string && data.customerPhone.size() >= 10 && data.customerPhone.size() <= 20 &&
@@ -117,8 +122,38 @@ service cloud.firestore {
         data.barberName is string && data.barberName.size() >= 2 && data.barberName.size() <= 60 &&
         data.status is string && data.status in ['confirmed', 'completed', 'cancelled', 'no_show'] &&
         (!('reminderSentAt' in data) || (data.reminderSentAt is string && data.reminderSentAt.size() <= 40)) &&
+        (!('clientToken' in data) || isValidClientToken(data.clientToken)) &&
+        (!('clientActionProof' in data) || isValidClientToken(data.clientActionProof)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isClientBookingCancelAction() {
+      return existing().status == 'confirmed' &&
+        'clientToken' in existing() &&
+        isValidClientToken(existing().clientToken) &&
+        'clientActionProof' in incoming() &&
+        incoming().clientActionProof == existing().clientToken &&
+        incoming().status == 'cancelled' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'clientActionProof', 'updatedAt']);
+    }
+
+    function isClientBookingRescheduleAction() {
+      return existing().status == 'confirmed' &&
+        'clientToken' in existing() &&
+        isValidClientToken(existing().clientToken) &&
+        'clientActionProof' in incoming() &&
+        incoming().clientActionProof == existing().clientToken &&
+        'clientToken' in incoming() &&
+        isValidClientToken(incoming().clientToken) &&
+        incoming().clientToken != existing().clientToken &&
+        incoming().status == 'confirmed' &&
+        incoming().slotIds.size() == existing().slotIds.size() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'startTime', 'primarySlotId', 'slotIds',
+          'clientToken', 'clientActionProof', 'updatedAt'
+        ]) &&
+        existsAfter(/databases/$(database)/documents/slots/$(incoming().primarySlotId));
     }
 
     function isValidDateOverride(item) {
@@ -138,7 +173,8 @@ service cloud.firestore {
           'openDays', 'openHour', 'closeHour', 'slotIntervalMin',
           'notice', 'noticeEnabled', 'noticeTone', 'noticeLabel',
           'soundAlerts', 'reminderEnabled', 'reminderLeadMinutes',
-          'reminderMessageTemplate', 'barberPreAlertEnabled', 'dateOverrides', 'updatedAt'
+          'reminderMessageTemplate', 'barberPreAlertEnabled',
+          'minCancelHours', 'dateOverrides', 'updatedAt'
         ]) &&
         data.openDays is list && data.openDays.size() >= 1 && data.openDays.size() <= 7 &&
         data.openDays[0] is int && data.openDays[0] >= 0 && data.openDays[0] <= 6 &&
@@ -154,6 +190,7 @@ service cloud.firestore {
         (!('reminderLeadMinutes' in data) || (data.reminderLeadMinutes is int && data.reminderLeadMinutes in [30, 60, 120, 1440])) &&
         (!('reminderMessageTemplate' in data) || (data.reminderMessageTemplate is string && data.reminderMessageTemplate.size() <= 500)) &&
         (!('barberPreAlertEnabled' in data) || data.barberPreAlertEnabled is bool) &&
+        (!('minCancelHours' in data) || (data.minCancelHours is int && data.minCancelHours in [0, 1, 2, 4, 12, 24])) &&
         (!('dateOverrides' in data) || (
           data.dateOverrides is list &&
           data.dateOverrides.size() <= 30 &&
@@ -302,7 +339,9 @@ service cloud.firestore {
           (
             incoming().kind == 'booking' &&
             'bookingId' in incoming() &&
-            existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+            existsAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)) &&
+            getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.status == 'confirmed' &&
+            slotId in getAfter(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.slotIds
           ) ||
           (
             isAdmin() &&
@@ -316,7 +355,19 @@ service cloud.firestore {
         incoming().date == existing().date &&
         incoming().time == existing().time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['kind', 'reason']);
-      allow delete: if isAdmin() && isValidSlotId(slotId);
+      allow delete: if isValidSlotId(slotId) && (
+        isAdmin() ||
+        (
+          existing().kind == 'booking' &&
+          'bookingId' in existing() &&
+          isValidId(existing().bookingId) &&
+          existsAfter(/databases/$(database)/documents/bookings/$(existing().bookingId)) &&
+          (
+            getAfter(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.status == 'cancelled' ||
+            !(slotId in getAfter(/databases/$(database)/documents/bookings/$(existing().bookingId)).data.slotIds)
+          )
+        )
+      );
     }
 
     // 2. Private customer bookings (PII isolated strictly to verified admins)
@@ -326,15 +377,22 @@ service cloud.firestore {
       allow create: if isValidId(bookingId) &&
         isValidBooking(incoming()) &&
         incoming().status == 'confirmed' &&
+        !('clientActionProof' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/slots/$(incoming().primarySlotId));
-      allow update: if isAdmin() &&
-        isValidId(bookingId) &&
+      allow update: if isValidId(bookingId) &&
         isValidBooking(incoming()) &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'reminderSentAt', 'updatedAt']);
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'reminderSentAt', 'updatedAt'])
+          ) ||
+          isClientBookingCancelAction() ||
+          isClientBookingRescheduleAction()
+        );
       allow delete: if isAdmin() && isValidId(bookingId);
     }
 
@@ -356,7 +414,8 @@ service cloud.firestore {
             'openDays', 'openHour', 'closeHour', 'slotIntervalMin',
             'notice', 'noticeEnabled', 'noticeTone', 'noticeLabel',
             'soundAlerts', 'reminderEnabled', 'reminderLeadMinutes',
-            'reminderMessageTemplate', 'barberPreAlertEnabled', 'dateOverrides', 'updatedAt'
+            'reminderMessageTemplate', 'barberPreAlertEnabled',
+            'minCancelHours', 'dateOverrides', 'updatedAt'
           ])
         );
       allow delete: if false;

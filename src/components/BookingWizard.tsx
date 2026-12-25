@@ -62,9 +62,10 @@ import {
 } from '../utils/scheduling';
 import {
   getBrowserNotificationState,
-  requestBrowserNotificationPermission,
+  notifyServerNewBooking,
   saveClientBrowserReminder,
   showBrowserNotification,
+  subscribeClientBookingBackgroundPush,
   type BrowserNotificationState,
 } from '../utils/browserNotifications';
 import { ServiceImage } from './ServiceImage';
@@ -133,6 +134,8 @@ export function BookingWizard({
   const [notifState, setNotifState] = useState<BrowserNotificationState>(() =>
     getBrowserNotificationState()
   );
+  const [notifMode, setNotifMode] = useState<'none' | 'local' | 'push'>('none');
+  const [notifBusy, setNotifBusy] = useState<boolean>(false);
   const [notifFeedback, setNotifFeedback] = useState<string>('');
 
   // Date & Time state
@@ -372,9 +375,20 @@ export function BookingWizard({
       setConfirmedBooking(created);
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
-      // Save local client browser reminder so the browser notifies before the haircut
+      const leadMinutes = normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes);
+
+      // Wake up subscribed barber devices in the background even when the panel is closed
+      void notifyServerNewBooking({
+        bookingId: created.id,
+        customerName: created.customerName,
+        dateIso: created.date,
+        startTime: created.startTime,
+        serviceNames: created.serviceNames,
+        leadMinutes,
+      });
+
+      // Save local client browser reminder + auto-subscribe background Web Push if already permitted
       if (shopConfig.reminderEnabled !== false) {
-        const leadMinutes = normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes);
         const reminderMsg = buildReminderMessage(
           {
             customerName: created.customerName,
@@ -400,11 +414,19 @@ export function BookingWizard({
         const currentNotif = getBrowserNotificationState();
         setNotifState(currentNotif);
         if (currentNotif.permission === 'granted') {
-          void showBrowserNotification({
-            title: `Horário reservado — ${shopProfile.brandName}`,
-            body: `${created.customerName}, avisaremos você ${getReminderLeadLabel(leadMinutes)} do seu corte em ${formatDateShortPt(created.date)} às ${created.startTime}.`,
-            tag: `booking-confirmed-${created.id}`,
-            url: '/',
+          void subscribeClientBookingBackgroundPush({
+            bookingId: created.id,
+            customerName: created.customerName,
+            dateIso: created.date,
+            startTime: created.startTime,
+            leadMinutes,
+            message: reminderMsg,
+          }).then((res) => {
+            setNotifState(res.state);
+            if (res.mode === 'push' || res.mode === 'local') {
+              setNotifMode(res.mode);
+              setNotifFeedback(res.feedback);
+            }
           });
         }
       }
@@ -556,7 +578,7 @@ export function BookingWizard({
               </pre>
             </div>
 
-            {/* Configured Pre-Appointment Reminder Notice + Browser Notification Opt-in */}
+            {/* Configured Pre-Appointment Reminder Notice + Background Web Push Opt-in */}
             {reminderEnabled && (
               <div className="rounded-2xl bg-[#FAFAFB] border border-[#E5E7EB] p-4 space-y-3">
                 <div className="flex items-start gap-3">
@@ -566,17 +588,17 @@ export function BookingWizard({
                       Lembrete configurado para {reminderLeadLabel}
                     </p>
                     <p>
-                      Ative a notificação no navegador para ser avisado antes do seu corte e, se quiser garantia mesmo com o navegador fechado, salve também na agenda do celular.
+                      Ative o aviso push para receber o lembrete na tela do celular ou computador mesmo com o navegador fechado.
                     </p>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {notifState.permission === 'granted' ? (
+                  {notifMode === 'push' ? (
                     <>
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                         <span className="w-2 h-2 rounded-full bg-emerald-600" />
-                        Notificação ativada neste navegador
+                        Push em segundo plano ativado
                       </span>
                       <button
                         type="button"
@@ -604,34 +626,46 @@ export function BookingWizard({
                   ) : notifState.needsIosInstall ? (
                     <p className="text-xs text-[#52525B] bg-white rounded-xl border border-[#E5E7EB] px-3 py-2 leading-relaxed">
                       No iPhone, toque em <strong className="text-[#111215]">Compartilhar</strong> →{' '}
-                      <strong className="text-[#111215]">Adicionar à Tela de Início</strong> para liberar notificações do navegador, ou use o botão <strong className="text-[#111215]">Agenda do celular (.ics)</strong> abaixo.
+                      <strong className="text-[#111215]">Adicionar à Tela de Início</strong> para liberar notificações mesmo com o site fechado, ou use o botão <strong className="text-[#111215]">Agenda do celular (.ics)</strong> abaixo.
                     </p>
                   ) : notifState.supported ? (
                     <button
                       type="button"
+                      disabled={notifBusy}
                       onClick={async () => {
-                        const next = await requestBrowserNotificationPermission();
-                        setNotifState(next);
-                        if (next.permission === 'granted') {
-                          await showBrowserNotification({
-                            title: `Lembrete ativado — ${shopProfile.brandName}`,
-                            body: `Tudo certo, ${confirmedBooking.customerName}! Vamos avisar você ${reminderLeadLabel} do corte em ${formatDateShortPt(confirmedBooking.date)} às ${confirmedBooking.startTime}.`,
-                            tag: `client-optin-${confirmedBooking.id}`,
-                            url: '/',
+                        setNotifBusy(true);
+                        try {
+                          const res = await subscribeClientBookingBackgroundPush({
+                            bookingId: confirmedBooking.id,
+                            customerName: confirmedBooking.customerName,
+                            dateIso: confirmedBooking.date,
+                            startTime: confirmedBooking.startTime,
+                            leadMinutes: reminderLeadMinutes,
+                            message:
+                              clientReminderText ||
+                              `Olá ${confirmedBooking.customerName}! Lembrete do seu horário na ${shopProfile.brandName} em ${formatDateShortPt(confirmedBooking.date)} às ${confirmedBooking.startTime}.`,
                           });
-                          setNotifFeedback('Notificação ativada e testada neste navegador!');
-                        } else if (next.permission === 'denied') {
-                          setNotifFeedback(
-                            'Permissão bloqueada no navegador. Libere nas configurações do site ou salve na Agenda do celular abaixo.'
-                          );
+                          setNotifState(res.state);
+                          if (res.mode === 'push' || res.mode === 'local') {
+                            setNotifMode(res.mode);
+                          }
+                          setNotifFeedback(res.feedback);
+                        } finally {
+                          setNotifBusy(false);
                         }
                       }}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer transition-colors"
                     >
-                      <BellRing className="w-4 h-4 shrink-0" />
+                      {notifBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      ) : (
+                        <BellRing className="w-4 h-4 shrink-0" />
+                      )}
                       {notifState.permission === 'denied'
                         ? 'Notificação bloqueada no navegador'
-                        : 'Ativar notificação no navegador'}
+                        : notifMode === 'local'
+                        ? 'Ativar push com navegador fechado'
+                        : 'Ativar notificação (mesmo fora do site)'}
                     </button>
                   ) : null}
                 </div>
@@ -694,6 +728,11 @@ export function BookingWizard({
                 </a>
               )}
             </div>
+
+            <p className="text-xs text-center text-[#71717A] leading-relaxed">
+              Precisa remarcar ou cancelar depois? Seu horário ficou salvo em{' '}
+              <strong className="font-semibold text-[#111215]">Meu Agendamento</strong> na tela inicial deste aparelho.
+            </p>
 
             <button
               type="button"

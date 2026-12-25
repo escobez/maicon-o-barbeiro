@@ -34,6 +34,8 @@
         "barberName": { "type": "string", "minLength": 2, "maxLength": 60 },
         "status": { "type": "string", "enum": ["confirmed", "completed", "cancelled", "no_show"] },
         "reminderSentAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "clientToken": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientActionProof": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -61,6 +63,7 @@
         "reminderLeadMinutes": { "type": "number", "enum": [30, 60, 120, 1440] },
         "reminderMessageTemplate": { "type": "string", "minLength": 0, "maxLength": 500 },
         "barberPreAlertEnabled": { "type": "boolean" },
+        "minCancelHours": { "type": "number", "enum": [0, 1, 2, 4, 12, 24], "description": "Minimum hours before appointment required for customer self-cancel/reschedule." },
         "dateOverrides": { "type": "array", "description": "Bounded list (max 30) of date-specific operating hour overrides." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

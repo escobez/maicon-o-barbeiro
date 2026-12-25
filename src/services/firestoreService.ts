@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   getDocsFromServer,
   limit,
@@ -30,6 +31,7 @@ import {
   DEFAULT_REMINDER_TEMPLATE,
   DEFAULT_SHOP_CONFIG,
   makeSlotId,
+  normalizeMinCancelHours,
   normalizePhoneDigits,
   normalizeReminderLeadMinutes,
   type DateScheduleOverride,
@@ -121,6 +123,107 @@ export function saveLocalClientProfile(profile: {
   }
 }
 
+export interface LocalClientBooking {
+  id: string;
+  clientToken: string;
+  customerName: string;
+  customerPhone: string;
+  serviceIds: string[];
+  serviceNames: string[];
+  totalPriceReais: number;
+  totalDurationMin: number;
+  date: string;
+  startTime: string;
+  primarySlotId: string;
+  slotIds: string[];
+  barberName: string;
+  status: 'confirmed' | 'cancelled';
+  createdAtIso: string;
+}
+
+const LOCAL_CLIENT_BOOKINGS_KEY = 'bmd_client_bookings_v1';
+
+export function generateClientToken(): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+  const bytes = new Uint8Array(32);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+export function getLocalClientBookings(): LocalClientBooking[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_CLIENT_BOOKINGS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (b): b is LocalClientBooking =>
+          Boolean(b) &&
+          typeof b === 'object' &&
+          typeof b.id === 'string' &&
+          typeof b.clientToken === 'string' &&
+          typeof b.date === 'string' &&
+          typeof b.startTime === 'string' &&
+          Array.isArray(b.slotIds)
+      )
+      .sort((a, b) => {
+        const cmp = a.date.localeCompare(b.date);
+        return cmp !== 0 ? cmp : a.startTime.localeCompare(b.startTime);
+      });
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalClientBookings(items: LocalClientBooking[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_CLIENT_BOOKINGS_KEY, JSON.stringify(items.slice(0, 25)));
+    window.dispatchEvent(new CustomEvent('bmd:client-bookings-updated'));
+  } catch {
+    // Ignore storage quota or private mode issues
+  }
+}
+
+export function saveLocalClientBooking(booking: LocalClientBooking): LocalClientBooking[] {
+  const existing = getLocalClientBookings().filter((b) => b.id !== booking.id);
+  const next = [...existing, booking].sort((a, b) => {
+    const cmp = a.date.localeCompare(b.date);
+    return cmp !== 0 ? cmp : a.startTime.localeCompare(b.startTime);
+  });
+  writeLocalClientBookings(next);
+  return next;
+}
+
+export function updateLocalClientBooking(
+  bookingId: string,
+  patch: Partial<LocalClientBooking>
+): LocalClientBooking[] {
+  const next = getLocalClientBookings().map((b) =>
+    b.id === bookingId ? { ...b, ...patch } : b
+  );
+  writeLocalClientBookings(next);
+  return next;
+}
+
+export function removeLocalClientBooking(bookingId: string): LocalClientBooking[] {
+  const next = getLocalClientBookings().filter((b) => b.id !== bookingId);
+  writeLocalClientBookings(next);
+  return next;
+}
+
 function parseNoticeTone(val: unknown): NoticeTone {
   if (val === 'promo' || val === 'price' || val === 'holiday' || val === 'info') {
     return val;
@@ -197,6 +300,7 @@ function parseShopConfigDoc(data: Record<string, unknown>): ShopConfigData {
       typeof data.barberPreAlertEnabled === 'boolean'
         ? data.barberPreAlertEnabled
         : DEFAULT_SHOP_CONFIG.barberPreAlertEnabled,
+    minCancelHours: normalizeMinCancelHours(data.minCancelHours),
     dateOverrides: sanitizeDateOverrides(data.dateOverrides),
   };
 }
@@ -242,6 +346,7 @@ export async function saveShopConfig(config: ShopConfigData): Promise<void> {
       reminderLeadMinutes: normalizeReminderLeadMinutes(config.reminderLeadMinutes),
       reminderMessageTemplate: cleanTemplate || DEFAULT_REMINDER_TEMPLATE,
       barberPreAlertEnabled: config.barberPreAlertEnabled !== false,
+      minCancelHours: normalizeMinCancelHours(config.minCancelHours),
       dateOverrides: cleanOverrides,
       updatedAt: serverTimestamp(),
     };
@@ -807,6 +912,7 @@ export interface CreateBookingInput {
 export async function createAtomicBooking(input: CreateBookingInput): Promise<BookingRecord> {
   const randomSuffix = Math.random().toString(36).slice(2, 8);
   const bookingId = `bk_${Date.now()}_${randomSuffix}`;
+  const clientToken = generateClientToken();
   const slotIds = input.requiredTimes.map((t) => makeSlotId(input.date, t));
   const primarySlotId = slotIds[0];
 
@@ -829,6 +935,7 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
     slotIds: slotIds.slice(0, 12),
     barberName: cleanBarber,
     status: 'confirmed',
+    clientToken,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -858,6 +965,23 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
       phone: cleanPhone,
       birthDate: cleanBirthDate,
     });
+    saveLocalClientBooking({
+      id: bookingId,
+      clientToken,
+      customerName: cleanName,
+      customerPhone: cleanPhone,
+      serviceIds: input.serviceIds.slice(0, 10),
+      serviceNames: input.serviceNames.slice(0, 10),
+      totalPriceReais: Math.round(input.totalPriceReais * 100) / 100,
+      totalDurationMin: Math.max(5, Math.min(360, Math.round(input.totalDurationMin))),
+      date: input.date,
+      startTime: input.startTime,
+      primarySlotId,
+      slotIds: slotIds.slice(0, 12),
+      barberName: cleanBarber,
+      status: 'confirmed',
+      createdAtIso: new Date().toISOString(),
+    });
 
     return {
       id: bookingId,
@@ -878,6 +1002,108 @@ export async function createAtomicBooking(input: CreateBookingInput): Promise<Bo
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `bookings/${bookingId}`);
+  }
+}
+
+export async function verifyClientBookingLiveStatus(
+  booking: LocalClientBooking
+): Promise<'confirmed' | 'inactive' | 'error'> {
+  try {
+    const snap = await getDoc(doc(db, 'slots', booking.primarySlotId));
+    if (!snap.exists()) return 'inactive';
+    const data = snap.data();
+    if (data.kind === 'booking' && data.bookingId === booking.id) {
+      return 'confirmed';
+    }
+    return 'inactive';
+  } catch {
+    return 'error';
+  }
+}
+
+export async function cancelClientBooking(booking: LocalClientBooking): Promise<void> {
+  const path = `bookings/${booking.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', booking.id), {
+      status: 'cancelled',
+      clientActionProof: booking.clientToken,
+      updatedAt: serverTimestamp(),
+    });
+    for (const sid of booking.slotIds) {
+      batch.delete(doc(db, 'slots', sid));
+    }
+    await batch.commit();
+    updateLocalClientBooking(booking.id, { status: 'cancelled' });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rescheduleClientBooking(
+  booking: LocalClientBooking,
+  nextDateIso: string,
+  nextStartTime: string,
+  nextRequiredTimes: string[]
+): Promise<LocalClientBooking> {
+  const path = `bookings/${booking.id}`;
+  const nextSlotIds = nextRequiredTimes.map((t) => makeSlotId(nextDateIso, t));
+  const nextPrimarySlotId = nextSlotIds[0];
+
+  let nextClientToken = generateClientToken();
+  if (nextClientToken === booking.clientToken) {
+    nextClientToken = generateClientToken();
+  }
+
+  const oldSet = new Set(booking.slotIds);
+  const newSet = new Set(nextSlotIds);
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'bookings', booking.id), {
+      date: nextDateIso,
+      startTime: nextStartTime,
+      primarySlotId: nextPrimarySlotId,
+      slotIds: nextSlotIds,
+      clientActionProof: booking.clientToken,
+      clientToken: nextClientToken,
+      updatedAt: serverTimestamp(),
+    });
+
+    for (let i = 0; i < nextRequiredTimes.length; i++) {
+      const sid = nextSlotIds[i];
+      if (!oldSet.has(sid)) {
+        batch.set(doc(db, 'slots', sid), {
+          date: nextDateIso,
+          time: nextRequiredTimes[i],
+          kind: 'booking',
+          bookingId: booking.id,
+          createdAt: serverTimestamp(),
+        });
+      }
+    }
+
+    for (const oldSid of booking.slotIds) {
+      if (!newSet.has(oldSid)) {
+        batch.delete(doc(db, 'slots', oldSid));
+      }
+    }
+
+    await batch.commit();
+
+    const updated: LocalClientBooking = {
+      ...booking,
+      date: nextDateIso,
+      startTime: nextStartTime,
+      primarySlotId: nextPrimarySlotId,
+      slotIds: nextSlotIds,
+      clientToken: nextClientToken,
+      status: 'confirmed',
+    };
+    saveLocalClientBooking(updated);
+    return updated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

@@ -57,6 +57,35 @@ export interface EffectiveDaySchedule {
   label?: string;
 }
 
+export type MinCancelHours = 0 | 1 | 2 | 4 | 12 | 24;
+
+export const MIN_CANCEL_HOURS_OPTIONS: {
+  hours: MinCancelHours;
+  shortLabel: string;
+  longLabel: string;
+}[] = [
+  { hours: 0, shortLabel: 'Livre', longLabel: 'A qualquer momento' },
+  { hours: 1, shortLabel: '1 hora', longLabel: 'Até 1 hora antes' },
+  { hours: 2, shortLabel: '2 horas', longLabel: 'Até 2 horas antes' },
+  { hours: 4, shortLabel: '4 horas', longLabel: 'Até 4 horas antes' },
+  { hours: 12, shortLabel: '12 horas', longLabel: 'Até 12 horas antes' },
+  { hours: 24, shortLabel: '24 horas', longLabel: 'Até 24 horas antes' },
+];
+
+export function normalizeMinCancelHours(val: unknown): MinCancelHours {
+  if (val === 0 || val === 1 || val === 2 || val === 4 || val === 12 || val === 24) {
+    return val;
+  }
+  return 2;
+}
+
+export function getMinCancelHoursLabel(hours: MinCancelHours): string {
+  return (
+    MIN_CANCEL_HOURS_OPTIONS.find((opt) => opt.hours === hours)?.longLabel ??
+    'Até 2 horas antes'
+  );
+}
+
 export interface ShopConfigData {
   openDays: number[];
   openHour: string;
@@ -71,6 +100,7 @@ export interface ShopConfigData {
   reminderLeadMinutes?: ReminderLeadMinutes;
   reminderMessageTemplate?: string;
   barberPreAlertEnabled?: boolean;
+  minCancelHours?: MinCancelHours;
   dateOverrides?: DateScheduleOverride[];
 }
 
@@ -88,6 +118,7 @@ export const DEFAULT_SHOP_CONFIG: ShopConfigData = {
   reminderLeadMinutes: 120,
   reminderMessageTemplate: DEFAULT_REMINDER_TEMPLATE,
   barberPreAlertEnabled: true,
+  minCancelHours: 2,
   dateOverrides: [],
 };
 
@@ -459,6 +490,48 @@ export function buildBookingWhatsAppUrl(
   const cleanNumber =
     profile.whatsappNumber.replace(/\D/g, '') || DEFAULT_SHOP_PROFILE.whatsappNumber;
   return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildBookingChangeWhatsAppUrl(
+  params: {
+    action: 'cancelled' | 'rescheduled' | 'contact';
+    customerName: string;
+    serviceNames: string[];
+    oldDateIso: string;
+    oldStartTime: string;
+    newDateIso?: string;
+    newStartTime?: string;
+  },
+  profile: ShopProfileData = DEFAULT_SHOP_PROFILE
+): string {
+  const oldDateFormatted = formatDateLongPt(params.oldDateIso);
+  const servicesText = params.serviceNames.join(' + ');
+  let text = '';
+  if (params.action === 'cancelled') {
+    text = [
+      `Olá ${profile.barberName}!`,
+      `Acabei de cancelar pelo site meu horário de *${oldDateFormatted} às ${params.oldStartTime}* (${servicesText}).`,
+      `Nome: ${params.customerName}`,
+    ].join('\n');
+  } else if (params.action === 'rescheduled' && params.newDateIso && params.newStartTime) {
+    const newDateFormatted = formatDateLongPt(params.newDateIso);
+    text = [
+      `Olá ${profile.barberName}!`,
+      `Acabei de remarcar pelo site meu horário (${servicesText}):`,
+      `De: ${oldDateFormatted} às ${params.oldStartTime}`,
+      `Para: *${newDateFormatted} às ${params.newStartTime}*`,
+      `Nome: ${params.customerName}`,
+    ].join('\n');
+  } else {
+    text = [
+      `Olá ${profile.barberName}!`,
+      `Preciso falar sobre meu agendamento de *${oldDateFormatted} às ${params.oldStartTime}* (${servicesText}).`,
+      `Nome: ${params.customerName}`,
+    ].join('\n');
+  }
+  const cleanNumber =
+    profile.whatsappNumber.replace(/\D/g, '') || DEFAULT_SHOP_PROFILE.whatsappNumber;
+  return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`;
 }
 
 export function buildPlanWhatsAppUrl(

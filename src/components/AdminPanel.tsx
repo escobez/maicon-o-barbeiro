@@ -12,7 +12,9 @@ import { doc, getDoc } from 'firebase/firestore';
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Ban,
+  BarChart3,
   Bell,
   BellOff,
   BellRing,
@@ -37,6 +39,7 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  Smartphone,
   Store,
   Trash2,
   Unlock,
@@ -89,22 +92,38 @@ import {
   getMinutesUntilBooking,
   getReminderLeadLabel,
   makeSlotId,
+  MIN_CANCEL_HOURS_OPTIONS,
+  normalizeMinCancelHours,
   normalizeReminderLeadMinutes,
   parseIsoDate,
+  REMINDER_LEAD_OPTIONS,
   timeToMinutes,
   toIsoDate,
   WEEKDAY_NAMES_SHORT,
   type DateScheduleOverride,
+  type MinCancelHours,
+  type ReminderLeadMinutes,
   type ShopConfigData,
 } from '../utils/scheduling';
 import {
+  fetchAdminPushStatus,
   getBrowserNotificationState,
+  isBarberPushOptedOut,
   requestBrowserNotificationPermission,
+  sendAdminBackgroundPushTest,
+  sendAdminBroadcastPush,
   showBrowserNotification,
+  subscribeAdminBackgroundPush,
+  unsubscribeAdminBackgroundPush,
+  updateAdminPushSettings,
+  type AdminPushSettings,
+  type AdminPushStatusResponse,
   type BrowserNotificationState,
 } from '../utils/browserNotifications';
+import { computeQuickTripleSummary } from '../utils/financialMetrics';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { AdminCatalogManager } from './AdminCatalogManager';
+import { AdminFinancialDashboard } from './AdminFinancialDashboard';
 import { AdminPhotoManager } from './AdminPhotoManager';
 import { AdminSiteCustomizer } from './AdminSiteCustomizer';
 
@@ -122,6 +141,7 @@ interface AdminPanelProps {
 
 type AdminTab =
   | 'agenda'
+  | 'financeiro'
   | 'bloqueios'
   | 'personalizar'
   | 'fotos'
@@ -267,6 +287,12 @@ export function AdminPanel({
   const [browserNotifState, setBrowserNotifState] = useState<BrowserNotificationState>(() =>
     getBrowserNotificationState()
   );
+  const [pushStatus, setPushStatus] = useState<AdminPushStatusResponse | null>(null);
+  const [pushBusy, setPushBusy] = useState<boolean>(false);
+  const [broadcastTitle, setBroadcastTitle] = useState<string>('');
+  const [broadcastBody, setBroadcastBody] = useState<string>('');
+  const [broadcastIncludeBarber, setBroadcastIncludeBarber] = useState<boolean>(true);
+  const [sendingBroadcast, setSendingBroadcast] = useState<boolean>(false);
   const { isInstallable, isInstalled, install: triggerPwaInstall } = usePWAInstall();
 
   useEffect(() => {
@@ -422,6 +448,42 @@ export function AdminPanel({
     };
   }, [authReady, isAdminUser, selectedDate]);
 
+  // Load server-side Web Push status for authenticated admin & silently reconnect if server restarted
+  const refreshAdminPushStatus = async (allowSilentReconnect = false) => {
+    if (!user) return;
+    try {
+      const token = await user.getIdToken();
+      let status = await fetchAdminPushStatus(token);
+      const notifState = getBrowserNotificationState();
+      setBrowserNotifState(notifState);
+
+      if (
+        allowSilentReconnect &&
+        status &&
+        !status.currentDeviceSubscribed &&
+        notifState.pushSupported &&
+        notifState.permission === 'granted' &&
+        !isBarberPushOptedOut()
+      ) {
+        const reconnected = await subscribeAdminBackgroundPush(token, { silent: true });
+        if (reconnected.ok) {
+          status = await fetchAdminPushStatus(token);
+        }
+      }
+
+      if (status) {
+        setPushStatus(status);
+      }
+    } catch {
+      // Ignore transient auth/network errors
+    }
+  };
+
+  useEffect(() => {
+    if (!authReady || !isAdminUser || !user) return;
+    void refreshAdminPushStatus(true);
+  }, [authReady, isAdminUser, user]);
+
   const showToast = (msg: string) => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
@@ -575,6 +637,11 @@ export function AdminPanel({
     };
   }, [visibleBookings, allBookings, todayIso, slots, allDayTimes]);
 
+  const quickFinance = useMemo(
+    () => computeQuickTripleSummary(allBookings, new Date(nowTick)),
+    [allBookings, nowTick]
+  );
+
   const reminderEnabled = shopConfig.reminderEnabled !== false;
   const barberPreAlertEnabled = shopConfig.barberPreAlertEnabled !== false;
   const reminderLeadMinutes = normalizeReminderLeadMinutes(shopConfig.reminderLeadMinutes);
@@ -622,36 +689,194 @@ export function AdminPanel({
   }, [authReady, isAdminUser, reminderEnabled, barberPreAlertEnabled, upcomingDueReminders]);
 
   const handleEnableBarberNotifications = async () => {
-    const next = await requestBrowserNotificationPermission();
-    setBrowserNotifState(next);
-    if (next.permission === 'granted') {
-      if (soundAlertsRef.current) playBookingChime();
-      await showBrowserNotification({
-        title: `Notificações ativadas — ${shopProfile.brandName}`,
-        body: 'Você será avisado aqui no navegador quando chegar um novo agendamento e antes de cada corte.',
-        tag: 'barber-notif-enabled',
-        url: '/#admin',
-      });
-      showToast('Notificações do navegador ativadas com sucesso!');
-    } else if (next.permission === 'denied') {
-      showToast(
-        'Notificações bloqueadas pelo navegador. Clique no cadeado ao lado do endereço do site para liberar.'
-      );
+    setPushBusy(true);
+    try {
+      if (user && browserNotifState.pushSupported) {
+        const token = await user.getIdToken();
+        const res = await subscribeAdminBackgroundPush(token);
+        setBrowserNotifState(res.state);
+        if (res.ok) {
+          if (soundAlertsRef.current) playBookingChime();
+          await refreshAdminPushStatus();
+          showToast('Push em segundo plano ativado! Este aparelho agora avisa mesmo com o site fechado.');
+          return;
+        }
+        // If permission was granted but PushManager failed (e.g., restricted preview frame), fall back to local notification
+        if (res.state.permission === 'granted') {
+          if (soundAlertsRef.current) playBookingChime();
+          await showBrowserNotification({
+            title: `Notificações ativadas — ${shopProfile.brandName}`,
+            body: 'Você será avisado aqui no navegador quando chegar um novo agendamento e antes de cada corte.',
+            tag: 'barber-notif-enabled',
+            url: '/#admin',
+          });
+          showToast('Notificações do navegador ativadas (modo aba aberta).');
+          return;
+        }
+        if (res.error) {
+          showToast(res.error);
+        }
+        return;
+      }
+
+      const next = await requestBrowserNotificationPermission();
+      setBrowserNotifState(next);
+      if (next.permission === 'granted') {
+        if (soundAlertsRef.current) playBookingChime();
+        await showBrowserNotification({
+          title: `Notificações ativadas — ${shopProfile.brandName}`,
+          body: 'Você será avisado aqui no navegador quando chegar um novo agendamento e antes de cada corte.',
+          tag: 'barber-notif-enabled',
+          url: '/#admin',
+        });
+        showToast('Notificações do navegador ativadas com sucesso!');
+      } else if (next.permission === 'denied') {
+        showToast(
+          'Notificações bloqueadas pelo navegador. Clique no cadeado ao lado do endereço do site para liberar.'
+        );
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleDisableBarberPush = async (deviceId?: string) => {
+    if (!user) return;
+    setPushBusy(true);
+    try {
+      const token = await user.getIdToken();
+      const ok = await unsubscribeAdminBackgroundPush(token, deviceId);
+      if (ok) {
+        await refreshAdminPushStatus();
+        showToast(
+          deviceId
+            ? 'Aparelho removido das notificações push.'
+            : 'Push em segundo plano desativado neste aparelho.'
+        );
+      } else {
+        showToast('Não foi possível desativar o push neste momento.');
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleToggleAdminPushSetting = async (
+    key: keyof AdminPushSettings,
+    value: boolean
+  ) => {
+    if (!user) return;
+    setPushBusy(true);
+    try {
+      const token = await user.getIdToken();
+      const updated = await updateAdminPushSettings(token, { [key]: value });
+      if (updated) {
+        setPushStatus((prev) => (prev ? { ...prev, settings: updated } : prev));
+        showToast('Preferência de notificação push atualizada.');
+      } else {
+        showToast('Erro ao salvar preferência de push.');
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleUpdateReminderLeadFromConfig = async (leadMinutes: ReminderLeadMinutes) => {
+    setSavingConfig(true);
+    try {
+      const nextConfig: ShopConfigData = {
+        ...shopConfig,
+        reminderLeadMinutes: leadMinutes,
+      };
+      await saveShopConfig(nextConfig);
+      onConfigUpdated(nextConfig);
+      setDraftConfig(nextConfig);
+      showToast(`Antecedência dos avisos alterada para ${getReminderLeadLabel(leadMinutes)}.`);
+    } catch {
+      showToast('Erro ao salvar antecedência dos avisos.');
+    } finally {
+      setSavingConfig(false);
     }
   };
 
   const handleTestBarberNotification = async () => {
     if (soundAlertsRef.current) playBookingChime();
-    const sent = await showBrowserNotification({
-      title: `Teste de alerta — ${shopProfile.brandName}`,
-      body: 'Tudo funcionando! Os avisos de novos cortes e lembretes vão aparecer assim na sua tela.',
-      tag: `barber-notif-test-${Date.now()}`,
-      url: '/#admin',
-    });
-    if (sent) {
-      showToast('Notificação de teste enviada para o navegador!');
-    } else {
-      showToast('O navegador não exibiu a notificação. Verifique se o modo Não Perturbe está desligado.');
+    setPushBusy(true);
+    try {
+      if (user && pushStatus?.currentDeviceSubscribed) {
+        const token = await user.getIdToken();
+        const res = await sendAdminBackgroundPushTest(token);
+        if (res.ok) {
+          showToast('Push em segundo plano enviado pelo servidor!');
+          return;
+        }
+        if (res.error) {
+          await refreshAdminPushStatus();
+        }
+      }
+
+      const sent = await showBrowserNotification({
+        title: `Teste de alerta — ${shopProfile.brandName}`,
+        body: 'Tudo funcionando! Os avisos de novos cortes e lembretes vão aparecer assim na sua tela.',
+        tag: `barber-notif-test-${Date.now()}`,
+        url: '/#admin',
+      });
+      if (sent) {
+        showToast('Notificação de teste enviada para o navegador!');
+      } else {
+        showToast('O navegador não exibiu a notificação. Verifique se o modo Não Perturbe está desligado.');
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleJumpToPushSettings = () => {
+    setActiveTab('config');
+    window.setTimeout(() => {
+      document
+        .getElementById('notificacoes-push-section')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
+
+  const handleSendGeneralBroadcast = async (
+    customTitle?: string,
+    customBody?: string,
+    includeBarberOverride?: boolean
+  ) => {
+    if (!user) return;
+    const title = (customTitle ?? broadcastTitle).trim() || `Aviso — ${shopProfile.brandName}`;
+    const body = (customBody ?? broadcastBody).trim();
+    if (!body) {
+      showToast('Escreva a mensagem do aviso geral antes de disparar.');
+      return;
+    }
+
+    setSendingBroadcast(true);
+    try {
+      const token = await user.getIdToken();
+      const res = await sendAdminBroadcastPush(token, {
+        title,
+        body,
+        includeBarberDevices: includeBarberOverride ?? broadcastIncludeBarber,
+      });
+      await refreshAdminPushStatus();
+      if (res.ok) {
+        if (customBody === undefined) {
+          setBroadcastTitle('');
+          setBroadcastBody('');
+        }
+        showToast(
+          `Aviso geral enviado por push para ${res.delivered} ${
+            res.delivered === 1 ? 'aparelho' : 'aparelhos'
+          }!`
+        );
+      } else {
+        showToast(res.error || 'Não foi possível enviar o aviso por push.');
+      }
+    } finally {
+      setSendingBroadcast(false);
     }
   };
 
@@ -1179,6 +1404,7 @@ export function AdminPanel({
                   {(
                     [
                       { id: 'agenda', label: 'Agenda', icon: Calendar },
+                      { id: 'financeiro', label: 'Financeiro', icon: BarChart3 },
                       { id: 'bloqueios', label: 'Bloqueios', icon: Ban },
                       { id: 'personalizar', label: 'Personalizar Site', icon: Megaphone },
                       { id: 'fotos', label: 'Fotos', icon: Camera },
@@ -1319,16 +1545,76 @@ export function AdminPanel({
             {/* ==================== TAB 1: AGENDA GERAL E POR DIA ==================== */}
             {activeTab === 'agenda' && (
               <div className="space-y-4">
-                {/* Browser Notifications Quick Control Bar */}
+                {/* Compact Financial Summary Strip (Hoje · Semana · Mês) */}
+                <section
+                  aria-label="Resumo financeiro rápido"
+                  className="rounded-2xl bg-white border border-[#E5E7EB] p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <BarChart3 className="w-4 h-4 text-[#111215] shrink-0" aria-hidden="true" />
+                      <h2 className="text-xs sm:text-sm font-bold text-[#111215] tracking-tight">
+                        Resumo Financeiro Rápido
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('financeiro')}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#111215] hover:text-[#52525B] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <span>Ver relatório completo</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#F0F1F4] border-t border-[#F0F1F4] pt-2.5 sm:pt-3">
+                    {(
+                      [
+                        { key: 'today', label: 'Hoje', data: quickFinance.today },
+                        { key: 'week', label: 'Esta Semana', data: quickFinance.week },
+                        { key: 'month', label: 'Este Mês', data: quickFinance.month },
+                      ] as const
+                    ).map((bucket, idx) => (
+                      <div
+                        key={bucket.key}
+                        className={`${idx > 0 ? 'pt-2.5 sm:pt-0 sm:pl-4' : ''} ${
+                          idx < 2 ? 'pb-2.5 sm:pb-0 sm:pr-4' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#71717A]">
+                          <span className="font-semibold uppercase tracking-wider">
+                            {bucket.label}
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {bucket.data.activeCount}{' '}
+                            {bucket.data.activeCount === 1 ? 'atend.' : 'atend.'}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-baseline justify-between gap-2">
+                          <span className="font-mono tabular-nums text-base sm:text-lg font-bold text-[#16A34A]">
+                            {formatCurrency(bucket.data.realized)}
+                          </span>
+                          <span className="font-mono tabular-nums text-[11px] text-[#D97706] font-medium">
+                            + {formatCurrency(bucket.data.projected)} prev.
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                {/* Browser & Background Web Push Quick Control Bar */}
                 {(browserNotifState.supported || browserNotifState.needsIosInstall) && (
                   <section
-                    aria-label="Notificações do navegador"
+                    aria-label="Notificações push e do navegador"
                     className="rounded-2xl bg-white border border-[#E5E7EB] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="flex items-start gap-2.5 min-w-0">
                       <Bell
                         className={`w-4 h-4 shrink-0 mt-0.5 ${
-                          browserNotifState.permission === 'granted'
+                          pushStatus?.currentDeviceSubscribed
+                            ? 'text-emerald-600'
+                            : browserNotifState.permission === 'granted'
                             ? 'text-emerald-600'
                             : 'text-[#111215]'
                         }`}
@@ -1336,44 +1622,61 @@ export function AdminPanel({
                       />
                       <div className="min-w-0">
                         <p className="text-xs sm:text-sm font-bold text-[#111215]">
-                          {browserNotifState.permission === 'granted'
-                            ? 'Notificações do navegador ativas'
+                          {pushStatus?.currentDeviceSubscribed
+                            ? 'Push em segundo plano ativo neste aparelho'
+                            : browserNotifState.permission === 'granted'
+                            ? 'Notificações ativas · conecte o push em segundo plano'
                             : browserNotifState.needsIosInstall
                             ? 'Ative notificações instalando o app no iPhone'
-                            : 'Receba avisos direto no navegador'}
+                            : 'Receba notificações mesmo fora do site'}
                         </p>
                         <p className="text-xs text-[#71717A] leading-relaxed">
-                          {browserNotifState.permission === 'granted'
-                            ? `Você será notificado na tela a cada novo agendamento e ${reminderLeadLabel} de cada corte.`
+                          {pushStatus?.currentDeviceSubscribed
+                            ? `Avisos de novos agendamentos e lembretes (${reminderLeadLabel}) chegam mesmo com o navegador fechado.`
                             : browserNotifState.needsIosInstall
-                            ? 'No Safari do iPhone, toque em Compartilhar → Adicionar à Tela de Início e abra pelo ícone para liberar os avisos.'
+                            ? 'No Safari do iPhone, toque em Compartilhar → Adicionar à Tela de Início e abra pelo ícone para liberar avisos em segundo plano.'
                             : browserNotifState.permission === 'denied'
                             ? 'As notificações estão bloqueadas nas configurações do navegador. Libere no cadeado da barra de endereço.'
-                            : 'Avise na tela quando chegar um novo cliente e antes de cada corte, sem precisar de bot de WhatsApp.'}
+                            : 'Ative o Web Push gratuito para receber novos cortes e lembretes na tela mesmo com a aba fechada, sem bot de WhatsApp.'}
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {browserNotifState.permission === 'granted' ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleTestBarberNotification()}
-                          className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                        >
-                          <BellRing className="w-3.5 h-3.5" />
-                          Testar notificação
-                        </button>
+                      {pushStatus?.currentDeviceSubscribed ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={pushBusy}
+                            onClick={() => void handleTestBarberNotification()}
+                            className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50 cursor-pointer"
+                          >
+                            <BellRing className="w-3.5 h-3.5" />
+                            Testar push
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleJumpToPushSettings}
+                            className="min-h-[38px] px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] whitespace-nowrap cursor-pointer"
+                          >
+                            Configurar
+                          </button>
+                        </>
                       ) : browserNotifState.supported ? (
                         <button
                           type="button"
+                          disabled={pushBusy}
                           onClick={() => void handleEnableBarberNotifications()}
-                          className="min-h-[38px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                          className="min-h-[38px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60 cursor-pointer"
                         >
-                          <BellRing className="w-3.5 h-3.5" />
+                          {pushBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <BellRing className="w-3.5 h-3.5" />
+                          )}
                           {browserNotifState.permission === 'denied'
                             ? 'Tentar liberar'
-                            : 'Ativar notificações'}
+                            : 'Ativar push em segundo plano'}
                         </button>
                       ) : null}
 
@@ -1776,6 +2079,15 @@ export function AdminPanel({
               </div>
             )}
 
+            {/* ==================== TAB 1B: FINANCEIRO COMPLETO ==================== */}
+            {activeTab === 'financeiro' && (
+              <AdminFinancialDashboard
+                allBookings={allBookings}
+                services={adminServices}
+                onGoToAgenda={() => setActiveTab('agenda')}
+              />
+            )}
+
             {/* ==================== TAB 2: BLOQUEAR HORÁRIOS ==================== */}
             {activeTab === 'bloqueios' && (
               <section className="bg-white rounded-2xl border border-[#E5E7EB] p-5 space-y-5">
@@ -1931,6 +2243,10 @@ export function AdminPanel({
                 onConfigUpdated={onConfigUpdated}
                 onProfileUpdated={onProfileUpdated}
                 onNotify={showToast}
+                onSendNoticePush={(title, body) =>
+                  handleSendGeneralBroadcast(title, body, true)
+                }
+                sendingNoticePush={sendingBroadcast}
               />
             )}
 
@@ -2133,6 +2449,43 @@ export function AdminPanel({
                       className="w-5 h-5 rounded accent-[#111215] shrink-0"
                     />
                   </label>
+
+                  {/* Customer self-cancel / reschedule minimum advance notice */}
+                  <div className="p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] space-y-2.5">
+                    <div>
+                      <p className="text-sm font-semibold text-[#111215]">
+                        Prazo mínimo para o cliente cancelar ou remarcar sozinho
+                      </p>
+                      <p className="text-xs text-[#71717A] mt-0.5 leading-relaxed">
+                        Controla até quando o cliente pode alterar o próprio horário na área “Meu Agendamento”. Depois desse prazo, o site orienta a falar pelo WhatsApp.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                      {MIN_CANCEL_HOURS_OPTIONS.map((opt) => {
+                        const currentVal = normalizeMinCancelHours(draftConfig.minCancelHours);
+                        const selected = currentVal === opt.hours;
+                        return (
+                          <button
+                            key={opt.hours}
+                            type="button"
+                            onClick={() =>
+                              setDraftConfig((p) => ({
+                                ...p,
+                                minCancelHours: opt.hours as MinCancelHours,
+                              }))
+                            }
+                            className={`px-2.5 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-[#111215] text-white border-[#111215]'
+                                : 'bg-white text-[#111215] border-[#D4D4D8] hover:border-[#111215]'
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <button
                     type="button"
@@ -2412,6 +2765,414 @@ export function AdminPanel({
                             </div>
                           );
                         })}
+                      </div>
+                    )}
+                  </div>
+                </section>
+
+                {/* 1C. Notificações Push em Segundo Plano (Fora do Site) */}
+                <section
+                  id="notificacoes-push-section"
+                  className="bg-white rounded-2xl border border-[#E5E7EB] p-5 sm:p-6 space-y-5 scroll-mt-24"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <BellRing className="w-5 h-5 text-[#111215]" />
+                        <h2 className="font-display text-base sm:text-lg font-bold text-[#111215]">
+                          Notificações Push (Mesmo com o Site Fechado)
+                        </h2>
+                      </div>
+                      <p className="text-xs text-[#71717A] leading-relaxed">
+                        Receba avisos no celular ou computador mesmo quando o navegador estiver fechado e a tela bloqueada — gratuito e sem precisar de bot de WhatsApp.
+                      </p>
+                    </div>
+
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 ${
+                        pushStatus?.currentDeviceSubscribed
+                          ? 'text-emerald-700'
+                          : 'text-[#71717A]'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          pushStatus?.currentDeviceSubscribed
+                            ? 'bg-emerald-600'
+                            : 'bg-[#A1A1AA]'
+                        }`}
+                      />
+                      {pushStatus?.currentDeviceSubscribed
+                        ? 'Ativo neste aparelho'
+                        : 'Não ativado neste aparelho'}
+                    </span>
+                  </div>
+
+                  {/* Device action bar */}
+                  <div className="rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <p className="text-sm font-semibold text-[#111215]">
+                        Este aparelho
+                      </p>
+                      <p className="text-xs text-[#71717A] leading-relaxed">
+                        {browserNotifState.needsIosInstall
+                          ? 'No iPhone, toque em Compartilhar → Adicionar à Tela de Início e abra o app pelo ícone para ativar notificações em segundo plano.'
+                          : pushStatus?.currentDeviceSubscribed
+                          ? 'Conectado ao servidor de push. Novos cortes e lembretes serão entregues automaticamente.'
+                          : 'Clique ao lado para registrar este aparelho e começar a receber alertas em segundo plano.'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {pushStatus?.currentDeviceSubscribed ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={pushBusy}
+                            onClick={() => void handleTestBarberNotification()}
+                            className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                          >
+                            {pushBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <BellRing className="w-3.5 h-3.5" />
+                            )}
+                            Testar push agora
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pushBusy}
+                            onClick={() => void handleDisableBarberPush()}
+                            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-red-200 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            <BellOff className="w-3.5 h-3.5" />
+                            Desativar
+                          </button>
+                        </>
+                      ) : browserNotifState.supported ? (
+                        <button
+                          type="button"
+                          disabled={pushBusy}
+                          onClick={() => void handleEnableBarberNotifications()}
+                          className="min-h-[40px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                        >
+                          {pushBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <BellRing className="w-3.5 h-3.5" />
+                          )}
+                          Ativar neste aparelho
+                        </button>
+                      ) : null}
+
+                      {isInstallable && !isInstalled && (
+                        <button
+                          type="button"
+                          onClick={() => void triggerPwaInstall()}
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Instalar app
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Push rule switches */}
+                  <div className="space-y-2.5">
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#71717A]">
+                      Quando disparar avisos em segundo plano
+                    </p>
+
+                    <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] cursor-pointer">
+                      <div>
+                        <p className="text-sm font-semibold text-[#111215]">
+                          Novo agendamento recebido (Barbeiro)
+                        </p>
+                        <p className="text-xs text-[#71717A]">
+                          Notifica seu celular/PC na hora em que um cliente reservar horário, mesmo com o site fechado.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={pushBusy}
+                        checked={pushStatus?.settings.notifyBarberOnNewBooking ?? true}
+                        onChange={(e) =>
+                          void handleToggleAdminPushSetting(
+                            'notifyBarberOnNewBooking',
+                            e.target.checked
+                          )
+                        }
+                        className="w-5 h-5 rounded accent-[#111215] shrink-0"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] cursor-pointer">
+                      <div>
+                        <p className="text-sm font-semibold text-[#111215]">
+                          Lembrete antes do corte (Barbeiro)
+                        </p>
+                        <p className="text-xs text-[#71717A]">
+                          Envia um push {reminderLeadLabel} de cada atendimento confirmado.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={pushBusy}
+                        checked={pushStatus?.settings.notifyBarberBeforeCut ?? true}
+                        onChange={(e) =>
+                          void handleToggleAdminPushSetting(
+                            'notifyBarberBeforeCut',
+                            e.target.checked
+                          )
+                        }
+                        className="w-5 h-5 rounded accent-[#111215] shrink-0"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] cursor-pointer">
+                      <div>
+                        <p className="text-sm font-semibold text-[#111215]">
+                          Lembrete automático em segundo plano (Clientes)
+                        </p>
+                        <p className="text-xs text-[#71717A]">
+                          Permite que o cliente ative push após agendar para receber a mensagem personalizada {reminderLeadLabel} mesmo fora do site.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={pushBusy}
+                        checked={pushStatus?.settings.notifyClientBeforeCut ?? true}
+                        onChange={(e) =>
+                          void handleToggleAdminPushSetting(
+                            'notifyClientBeforeCut',
+                            e.target.checked
+                          )
+                        }
+                        className="w-5 h-5 rounded accent-[#111215] shrink-0"
+                      />
+                    </label>
+
+                    <label className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#FAFAFB] border border-[#E5E7EB] cursor-pointer">
+                      <div>
+                        <p className="text-sm font-semibold text-[#111215]">
+                          Avisos gerais, promoções e horários especiais (Clientes)
+                        </p>
+                        <p className="text-xs text-[#71717A]">
+                          Permite que clientes cliquem em &ldquo;Receber avisos&rdquo; na vitrine para receber comunicados gerais direto na tela.
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        disabled={pushBusy}
+                        checked={pushStatus?.settings.notifyGeneralAnnouncements ?? true}
+                        onChange={(e) =>
+                          void handleToggleAdminPushSetting(
+                            'notifyGeneralAnnouncements',
+                            e.target.checked
+                          )
+                        }
+                        className="w-5 h-5 rounded accent-[#111215] shrink-0"
+                      />
+                    </label>
+                  </div>
+
+                  {/* General announcement push broadcast composer */}
+                  <div className="pt-2 border-t border-[#F4F5F7] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-bold uppercase tracking-wider text-[#71717A]">
+                          Enviar aviso geral por push agora
+                        </p>
+                        <p className="text-xs text-[#71717A] mt-0.5">
+                          Clientes inscritos para avisos gerais:{' '}
+                          <strong className="text-[#111215]">
+                            {pushStatus?.generalSubscribersCount ?? 0}
+                          </strong>
+                        </p>
+                      </div>
+
+                      {shopConfig.notice?.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBroadcastTitle(
+                              shopConfig.noticeLabel?.trim() || `Aviso — ${shopProfile.brandName}`
+                            );
+                            setBroadcastBody(shopConfig.notice?.trim() || '');
+                          }}
+                          className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Megaphone className="w-3.5 h-3.5" />
+                          Puxar da Faixa de Aviso
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5">
+                      <div>
+                        <label
+                          htmlFor="broadcast-push-title"
+                          className="block text-xs font-semibold text-[#52525B] mb-1"
+                        >
+                          Título do aviso
+                        </label>
+                        <input
+                          id="broadcast-push-title"
+                          type="text"
+                          maxLength={100}
+                          placeholder={`Ex: Horário especial — ${shopProfile.brandName}`}
+                          value={broadcastTitle}
+                          onChange={(e) => setBroadcastTitle(e.target.value)}
+                          className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] bg-white focus:border-[#111215] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label
+                            htmlFor="broadcast-push-body"
+                            className="block text-xs font-semibold text-[#52525B]"
+                          >
+                            Mensagem do aviso geral
+                          </label>
+                          <span className="text-[11px] font-mono text-[#71717A]">
+                            {broadcastBody.length}/400
+                          </span>
+                        </div>
+                        <textarea
+                          id="broadcast-push-body"
+                          rows={2}
+                          maxLength={400}
+                          placeholder="Ex: Dias 22, 23 e 24 abriremos às 05:30 da manhã! Garanta seu horário pelo site."
+                          value={broadcastBody}
+                          onChange={(e) => setBroadcastBody(e.target.value)}
+                          className="w-full px-3 py-2.5 rounded-xl border border-[#D4D4D8] text-sm text-[#111215] bg-white focus:border-[#111215] focus:outline-none resize-y"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <label className="inline-flex items-center gap-2 text-xs text-[#52525B] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={broadcastIncludeBarber}
+                          onChange={(e) => setBroadcastIncludeBarber(e.target.checked)}
+                          className="w-4 h-4 rounded accent-[#111215]"
+                        />
+                        Incluir também os aparelhos do barbeiro neste envio
+                      </label>
+
+                      <button
+                        type="button"
+                        disabled={sendingBroadcast || broadcastBody.trim().length === 0}
+                        onClick={() => void handleSendGeneralBroadcast()}
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {sendingBroadcast ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            Enviando aviso...
+                          </>
+                        ) : (
+                          <>
+                            <Send className="w-3.5 h-3.5" />
+                            Disparar aviso por push
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick lead time selector & link to editable message */}
+                  <div className="pt-2 border-t border-[#F4F5F7] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <p className="text-xs font-semibold text-[#111215]">
+                        Antecedência dos lembretes
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {REMINDER_LEAD_OPTIONS.map((opt) => {
+                          const active = reminderLeadMinutes === opt.minutes;
+                          return (
+                            <button
+                              key={opt.minutes}
+                              type="button"
+                              disabled={savingConfig}
+                              onClick={() => void handleUpdateReminderLeadFromConfig(opt.minutes)}
+                              className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[#111215] text-white border-[#111215]'
+                                  : 'bg-white text-[#52525B] border-[#D4D4D8] hover:border-[#111215]'
+                              }`}
+                            >
+                              {opt.shortLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleJumpToReminderSettings}
+                      className="min-h-[38px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-end cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Editar texto da mensagem
+                    </button>
+                  </div>
+
+                  {/* Connected barber devices list */}
+                  <div className="pt-2 border-t border-[#F4F5F7] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#71717A]">
+                        Aparelhos do barbeiro conectados ({pushStatus?.barberDevicesCount ?? 0})
+                      </p>
+                      {pushStatus && (
+                        <p className="text-xs text-[#71717A]">
+                          Fila ativa: {pushStatus.pendingBarberReminders} barbeiro ·{' '}
+                          {pushStatus.pendingClientReminders} clientes
+                        </p>
+                      )}
+                    </div>
+
+                    {!pushStatus || pushStatus.devices.length === 0 ? (
+                      <p className="text-xs text-[#71717A]">
+                        Nenhum aparelho conectado ainda. Clique em &ldquo;Ativar neste aparelho&rdquo; acima (no seu celular e/ou computador).
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#F4F5F7] rounded-xl border border-[#E5E7EB] overflow-hidden">
+                        {pushStatus.devices.map((dev) => (
+                          <div
+                            key={dev.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-white"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <Smartphone className="w-4 h-4 text-[#52525B] shrink-0" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-[#111215] truncate">
+                                  {dev.deviceLabel}
+                                  {dev.isCurrent && (
+                                    <span className="ml-1.5 text-emerald-700 font-bold">
+                                      · Este aparelho
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-[#71717A] truncate">
+                                  {dev.adminEmail}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={pushBusy}
+                              onClick={() => void handleDisableBarberPush(dev.id)}
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg border border-red-200 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 cursor-pointer shrink-0"
+                            >
+                              Remover
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>

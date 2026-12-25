@@ -50,6 +50,8 @@ interface AdminSiteCustomizerProps {
   onConfigUpdated: (next: ShopConfigData) => void;
   onProfileUpdated: (next: ShopProfileData) => void;
   onNotify: (message: string) => void;
+  onSendNoticePush?: (title: string, body: string) => Promise<void>;
+  sendingNoticePush?: boolean;
 }
 
 const TONE_ORDER: NoticeTone[] = ['promo', 'price', 'holiday', 'info'];
@@ -60,6 +62,8 @@ export function AdminSiteCustomizer({
   onConfigUpdated,
   onProfileUpdated,
   onNotify,
+  onSendNoticePush,
+  sendingNoticePush = false,
 }: AdminSiteCustomizerProps) {
   // Notice strip fields
   const [noticeEnabled, setNoticeEnabled] = useState<boolean>(
@@ -505,7 +509,28 @@ export function AdminSiteCustomizer({
         </div>
 
         {noticeText.trim().length > 0 && (
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {onSendNoticePush && (
+              <button
+                type="button"
+                disabled={sendingNoticePush}
+                onClick={() =>
+                  void onSendNoticePush(
+                    noticeLabel.trim() ||
+                      `${NOTICE_TONE_META[noticeTone].defaultLabel} — ${shopProfile.brandName}`,
+                    noticeText.trim()
+                  )
+                }
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {sendingNoticePush ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <BellRing className="w-3.5 h-3.5" />
+                )}
+                Enviar este aviso por push
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

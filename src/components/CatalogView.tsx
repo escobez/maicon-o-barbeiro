@@ -22,6 +22,7 @@ import {
   Trash2,
   UserRound,
   Wind,
+  X,
 } from 'lucide-react';
 import {
   formatCurrency,
@@ -87,6 +88,7 @@ export function CatalogView({
   );
   const [generalPushBusy, setGeneralPushBusy] = useState<boolean>(false);
   const [generalPushTip, setGeneralPushTip] = useState<string>('');
+  const [pushCardDismissed, setPushCardDismissed] = useState<boolean>(false);
   const [myBookingsOpen, setMyBookingsOpen] = useState<boolean>(false);
   const [upcomingLocalCount, setUpcomingLocalCount] = useState<number>(() =>
     getLocalClientBookings().filter(
@@ -351,40 +353,128 @@ export function CatalogView({
                 </span>
               </button>
 
-              {(notifSupport.supported || notifSupport.needsIosInstall) && (
-                <button
-                  type="button"
-                  disabled={generalPushBusy}
-                  onClick={() => void handleToggleGeneralPush()}
-                  className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3.5 py-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-60 ${
-                    generalPushSubscribed
-                      ? 'bg-emerald-500/20 text-emerald-100 border-emerald-400/35 hover:bg-emerald-500/30'
-                      : 'bg-white/10 text-white/90 border-white/15 hover:bg-white/20'
-                  }`}
-                >
-                  {generalPushBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-                  ) : generalPushSubscribed ? (
-                    <BellRing className="w-3.5 h-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
-                  ) : (
+              {pushCardDismissed &&
+                !generalPushSubscribed &&
+                (notifSupport.supported || notifSupport.needsIosInstall) && (
+                  <button
+                    type="button"
+                    disabled={generalPushBusy}
+                    onClick={() => {
+                      setPushCardDismissed(false);
+                      void handleToggleGeneralPush();
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3.5 py-1.5 rounded-lg border bg-white/10 text-white/90 border-white/15 hover:bg-white/20 transition-colors cursor-pointer disabled:opacity-60"
+                  >
                     <Bell className="w-3.5 h-3.5 shrink-0 text-white/80" aria-hidden="true" />
-                  )}
-                  <span>{generalPushSubscribed ? 'Avisos ativados' : 'Receber avisos'}</span>
-                </button>
-              )}
+                    <span>Ativar notificações</span>
+                  </button>
+                )}
             </div>
-
-            {generalPushTip && (
-              <p className="mt-2.5 text-xs text-white/90 bg-black/45 backdrop-blur-xs px-3 py-1.5 rounded-lg border border-white/15 max-w-md leading-relaxed">
-                {generalPushTip}
-              </p>
-            )}
           </div>
         </div>
       </header>
 
       {/* Main Content Container */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-3 relative z-10">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-4 relative z-10">
+        {/* Prominent Customer Notification Activation Card */}
+        {(notifSupport.supported || notifSupport.needsIosInstall) &&
+          (generalPushSubscribed ? (
+            <section
+              aria-label="Notificações ativadas"
+              className="mb-4 rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <BellRing className="w-4 h-4 text-[#16A34A] shrink-0" aria-hidden="true" />
+                <p className="text-xs sm:text-sm font-semibold text-emerald-950">
+                  Notificações ativadas neste aparelho
+                  <span className="hidden sm:inline font-normal text-emerald-900/80">
+                    {' '}
+                    — você receberá avisos de promoções, horários especiais e lembretes do seu corte.
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={generalPushBusy}
+                onClick={() => void handleToggleGeneralPush()}
+                className="text-xs font-semibold text-emerald-900 hover:text-emerald-950 underline shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {generalPushBusy ? 'Atualizando...' : 'Desativar'}
+              </button>
+              {generalPushTip && (
+                <p className="w-full text-xs text-emerald-900/90 pt-1 border-t border-emerald-200/70">
+                  {generalPushTip}
+                </p>
+              )}
+            </section>
+          ) : !pushCardDismissed ? (
+            <section
+              aria-label="Ativar notificações da barbearia"
+              className="mb-4 rounded-2xl bg-white border border-[#D4D8E1] shadow-sm p-4 sm:px-5 sm:py-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+                <div className="flex items-start gap-3.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#111215] text-white flex items-center justify-center shrink-0 mt-0.5">
+                    <BellRing className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-display text-sm sm:text-base font-bold text-[#111215] tracking-tight">
+                        Receba avisos e lembretes no celular
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setPushCardDismissed(true)}
+                        aria-label="Ocultar aviso de notificações"
+                        className="sm:hidden p-1 rounded-lg text-[#71717A] hover:text-[#111215] hover:bg-[#F4F5F7] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <p className="text-xs sm:text-sm text-[#52525B] mt-0.5 leading-relaxed">
+                      {notifSupport.needsIosInstall
+                        ? 'No iPhone, toque em Compartilhar → Adicionar à Tela de Início e abra pelo ícone para receber promoções, horários especiais e lembretes do seu corte.'
+                        : 'Fique por dentro de promoções, horários especiais de feriado e lembretes do seu corte — mesmo com o site fechado.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={generalPushBusy}
+                    onClick={() => void handleToggleGeneralPush()}
+                    className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#111215] hover:bg-[#27272A] active:scale-[0.98] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all cursor-pointer disabled:opacity-60"
+                  >
+                    {generalPushBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {notifSupport.needsIosInstall
+                        ? 'Como ativar no iPhone'
+                        : 'Ativar notificações'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPushCardDismissed(true)}
+                    aria-label="Fechar convite de notificações"
+                    className="hidden sm:inline-flex p-2 rounded-lg text-[#71717A] hover:text-[#111215] hover:bg-[#F4F5F7] transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {generalPushTip && (
+                <p className="mt-3 pt-2.5 border-t border-[#F0F1F4] text-xs font-medium text-[#111215] leading-relaxed">
+                  {generalPushTip}
+                </p>
+              )}
+            </section>
+          ) : null)}
 
         {/* Interactive Filter Tabs */}
         <div className="mb-5 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0">

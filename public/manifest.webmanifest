@@ -2,13 +2,14 @@
   "id": "/",
   "name": "Barbearia Maicon Douglas",
   "short_name": "Maicon Barb.",
-  "description": "Agendamento online e painel da Barbearia Maicon Douglas no Jardim Peri, São Paulo.",
+  "description": "Agendamento online, avisos e lembretes da Barbearia Maicon Douglas no Jardim Peri, São Paulo.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#F4F5F7",
   "theme_color": "#111215",
   "lang": "pt-BR",
+  "categories": ["lifestyle", "beauty"],
   "icons": [
     {
       "src": "/pwa-192x192.png",
@@ -27,6 +28,34 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Agendar Horário",
+      "short_name": "Agendar",
+      "description": "Escolher serviço e reservar um horário agora",
+      "url": "/?agendar=1",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Meu Agendamento",
+      "short_name": "Meus Cortes",
+      "description": "Consultar, remarcar ou cancelar seu horário",
+      "url": "/?meu-agendamento=1",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

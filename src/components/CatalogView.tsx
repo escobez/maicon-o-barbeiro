@@ -9,6 +9,7 @@ import {
   Clock,
   CreditCard,
   Crown,
+  Download,
   Eye,
   Info,
   Instagram,
@@ -46,6 +47,8 @@ import {
   type ShopConfigData,
 } from '../utils/scheduling';
 import { getLocalClientBookings } from '../services/firestoreService';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { InstallAppModal } from './InstallAppModal';
 import { MyBookingsModal } from './MyBookingsModal';
 import { NoticeBannerStrip } from './NoticeBannerStrip';
 import { ServiceDetailModal } from './ServiceDetailModal';
@@ -66,6 +69,8 @@ interface CatalogViewProps {
   onToggleService: (serviceId: string) => void;
   onStartBooking: (preselectId?: string) => void;
   onOpenAdmin: () => void;
+  onOpenInstallPage?: () => void;
+  initialOpenMyBookings?: boolean;
 }
 
 type FilterTab = 'todos' | ServiceCategoryId | 'planos' | 'sobre';
@@ -79,23 +84,42 @@ export function CatalogView({
   onToggleService,
   onStartBooking,
   onOpenAdmin,
+  onOpenInstallPage,
+  initialOpenMyBookings = false,
 }: CatalogViewProps) {
   const [activeFilter, setActiveFilter] = useState<FilterTab>('todos');
   const [previewService, setPreviewService] = useState<BarbershopService | null>(null);
   const [minuteTick, setMinuteTick] = useState<number>(() => Math.floor(Date.now() / 60_000));
+  const { isInstallable, isInstalled, isIOS, install: triggerPwaInstall } = usePWAInstall();
   const [generalPushSubscribed, setGeneralPushSubscribed] = useState<boolean>(() =>
     isGeneralPushLocallySubscribed()
   );
   const [generalPushBusy, setGeneralPushBusy] = useState<boolean>(false);
   const [generalPushTip, setGeneralPushTip] = useState<string>('');
   const [pushCardDismissed, setPushCardDismissed] = useState<boolean>(false);
-  const [myBookingsOpen, setMyBookingsOpen] = useState<boolean>(false);
+  const [installModalOpen, setInstallModalOpen] = useState<boolean>(false);
+  const [installModalHighlightNotif, setInstallModalHighlightNotif] = useState<boolean>(false);
+  const [myBookingsOpen, setMyBookingsOpen] = useState<boolean>(initialOpenMyBookings);
   const [upcomingLocalCount, setUpcomingLocalCount] = useState<number>(() =>
     getLocalClientBookings().filter(
       (b) => b.status === 'confirmed' && getMinutesUntilBooking(b.date, b.startTime) > -30
     ).length
   );
-  const notifSupport = useMemo(() => getBrowserNotificationState(), []);
+  const [notifSupport, setNotifSupport] = useState(() => getBrowserNotificationState());
+
+  useEffect(() => {
+    const syncNotifState = () => {
+      setNotifSupport(getBrowserNotificationState());
+      setGeneralPushSubscribed(isGeneralPushLocallySubscribed());
+    };
+    syncNotifState();
+    window.addEventListener('focus', syncNotifState);
+    document.addEventListener('visibilitychange', syncNotifState);
+    return () => {
+      window.removeEventListener('focus', syncNotifState);
+      document.removeEventListener('visibilitychange', syncNotifState);
+    };
+  }, [isInstalled]);
 
   useEffect(() => {
     const syncLocalBookingsCount = () => {
@@ -113,7 +137,21 @@ export function CatalogView({
     };
   }, []);
 
+  const handleOpenInstallFlow = async (highlightNotif = false) => {
+    if (!highlightNotif && isInstallable && !isInstalled) {
+      const accepted = await triggerPwaInstall();
+      if (accepted) return;
+    }
+    setInstallModalHighlightNotif(highlightNotif);
+    setInstallModalOpen(true);
+  };
+
   const handleToggleGeneralPush = async () => {
+    if (!generalPushSubscribed && notifSupport.needsIosInstall) {
+      setInstallModalHighlightNotif(true);
+      setInstallModalOpen(true);
+      return;
+    }
     setGeneralPushBusy(true);
     setGeneralPushTip('');
     try {
@@ -123,6 +161,7 @@ export function CatalogView({
         setGeneralPushTip('Avisos gerais desativados neste aparelho.');
       } else {
         const res = await subscribeGeneralAnnouncementsPush();
+        setNotifSupport(res.state);
         if (res.ok) {
           setGeneralPushSubscribed(true);
         }
@@ -353,6 +392,17 @@ export function CatalogView({
                 </span>
               </button>
 
+              {!isInstalled && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenInstallFlow(false)}
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold px-3.5 py-1.5 rounded-lg border bg-white text-[#111215] border-white hover:bg-white/90 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Baixar App</span>
+                </button>
+              )}
+
               {pushCardDismissed &&
                 !generalPushSubscribed &&
                 (notifSupport.supported || notifSupport.needsIosInstall) && (
@@ -363,7 +413,7 @@ export function CatalogView({
                       setPushCardDismissed(false);
                       void handleToggleGeneralPush();
                     }}
-                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3.5 py-1.5 rounded-lg border bg-white/10 text-white/90 border-white/15 hover:bg-white/20 transition-colors cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium px-3.5 py-1.5 rounded-lg border bg-white/10 text-white/90 border-white/15 hover:bg-white/20 transition-colors cursor-pointer disabled:opacity-60 whitespace-nowrap"
                   >
                     <Bell className="w-3.5 h-3.5 shrink-0 text-white/80" aria-hidden="true" />
                     <span>Ativar notificações</span>
@@ -376,8 +426,8 @@ export function CatalogView({
 
       {/* Main Content Container */}
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-4 relative z-10">
-        {/* Prominent Customer Notification Activation Card */}
-        {(notifSupport.supported || notifSupport.needsIosInstall) &&
+        {/* Prominent Customer Notification & App Install Card */}
+        {(notifSupport.supported || notifSupport.needsIosInstall || !isInstalled) &&
           (generalPushSubscribed ? (
             <section
               aria-label="Notificações ativadas"
@@ -386,21 +436,35 @@ export function CatalogView({
               <div className="flex items-center gap-2.5 min-w-0">
                 <BellRing className="w-4 h-4 text-[#16A34A] shrink-0" aria-hidden="true" />
                 <p className="text-xs sm:text-sm font-semibold text-emerald-950">
-                  Notificações ativadas neste aparelho
+                  {isInstalled
+                    ? 'Notificações ativadas no aplicativo'
+                    : 'Notificações ativadas neste aparelho'}
                   <span className="hidden sm:inline font-normal text-emerald-900/80">
                     {' '}
                     — você receberá avisos de promoções, horários especiais e lembretes do seu corte.
                   </span>
                 </p>
               </div>
-              <button
-                type="button"
-                disabled={generalPushBusy}
-                onClick={() => void handleToggleGeneralPush()}
-                className="text-xs font-semibold text-emerald-900 hover:text-emerald-950 underline shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                {generalPushBusy ? 'Atualizando...' : 'Desativar'}
-              </button>
+              <div className="flex items-center gap-3 shrink-0">
+                {!isInstalled && (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenInstallFlow(false)}
+                    className="text-xs font-semibold text-emerald-950 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    Instalar App
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={generalPushBusy}
+                  onClick={() => void handleToggleGeneralPush()}
+                  className="text-xs font-semibold text-emerald-900 hover:text-emerald-950 underline cursor-pointer disabled:opacity-50"
+                >
+                  {generalPushBusy ? 'Atualizando...' : 'Desativar'}
+                </button>
+              </div>
               {generalPushTip && (
                 <p className="w-full text-xs text-emerald-900/90 pt-1 border-t border-emerald-200/70">
                   {generalPushTip}
@@ -409,7 +473,7 @@ export function CatalogView({
             </section>
           ) : !pushCardDismissed ? (
             <section
-              aria-label="Ativar notificações da barbearia"
+              aria-label="Ativar notificações e baixar aplicativo"
               className="mb-4 rounded-2xl bg-white border border-[#D4D8E1] shadow-sm p-4 sm:px-5 sm:py-4"
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
@@ -420,7 +484,11 @@ export function CatalogView({
                   <div className="min-w-0">
                     <div className="flex items-center justify-between gap-2">
                       <h2 className="font-display text-sm sm:text-base font-bold text-[#111215] tracking-tight">
-                        Receba avisos e lembretes no celular
+                        {isInstalled
+                          ? 'Ative as notificações do aplicativo'
+                          : notifSupport.needsIosInstall || (isIOS && !isInstalled)
+                          ? 'Baixe o app no iPhone e ative notificações'
+                          : 'Receba avisos e lembretes no celular'}
                       </h2>
                       <button
                         type="button"
@@ -432,31 +500,49 @@ export function CatalogView({
                       </button>
                     </div>
                     <p className="text-xs sm:text-sm text-[#52525B] mt-0.5 leading-relaxed">
-                      {notifSupport.needsIosInstall
-                        ? 'No iPhone, toque em Compartilhar → Adicionar à Tela de Início e abra pelo ícone para receber promoções, horários especiais e lembretes do seu corte.'
-                        : 'Fique por dentro de promoções, horários especiais de feriado e lembretes do seu corte — mesmo com o site fechado.'}
+                      {isInstalled
+                        ? 'Ligue os alertas para receber lembretes do seu corte, promoções e horários especiais na tela bloqueada.'
+                        : notifSupport.needsIosInstall || (isIOS && !isInstalled)
+                        ? 'No iPhone, instale o aplicativo na Tela de Início para abrir em tela cheia e liberar lembretes e avisos no celular.'
+                        : 'Ative as notificações ou baixe o aplicativo na tela inicial para agendar em 1 toque e receber lembretes mesmo fechado.'}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={generalPushBusy}
-                    onClick={() => void handleToggleGeneralPush()}
-                    className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-[#111215] hover:bg-[#27272A] active:scale-[0.98] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all cursor-pointer disabled:opacity-60"
-                  >
-                    {generalPushBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-                    ) : (
-                      <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span>
-                      {notifSupport.needsIosInstall
-                        ? 'Como ativar no iPhone'
-                        : 'Ativar notificações'}
-                    </span>
-                  </button>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                  {(notifSupport.supported || notifSupport.needsIosInstall) && (
+                    <button
+                      type="button"
+                      disabled={generalPushBusy}
+                      onClick={() => void handleToggleGeneralPush()}
+                      className="flex-1 sm:flex-initial min-h-[44px] px-4 py-2.5 rounded-xl bg-[#111215] hover:bg-[#27272A] active:scale-[0.98] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all cursor-pointer disabled:opacity-60"
+                    >
+                      {generalPushBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+                      ) : notifSupport.needsIosInstall ? (
+                        <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Bell className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>
+                        {notifSupport.needsIosInstall
+                          ? 'Instalar no iPhone'
+                          : 'Ativar notificações'}
+                      </span>
+                    </button>
+                  )}
+
+                  {!isInstalled && !notifSupport.needsIosInstall && (
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenInstallFlow(false)}
+                      className="flex-1 sm:flex-initial min-h-[44px] px-3.5 py-2.5 rounded-xl border border-[#D4D8E1] bg-[#FAFAFB] hover:bg-[#F4F5F7] text-[#111215] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+                    >
+                      <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Baixar App</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setPushCardDismissed(true)}
@@ -1078,18 +1164,36 @@ export function CatalogView({
         </div>
       </main>
 
-      <footer className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-4 flex items-center justify-between text-xs text-[#A1A1AA]">
+      <footer className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[#A1A1AA]">
         <span>
           © {new Date().getFullYear()} {shopProfile.brandName}
         </span>
-        <button
-          type="button"
-          onClick={onOpenAdmin}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#A1A1AA] hover:text-[#111215] hover:bg-black/5 transition-colors cursor-pointer"
-        >
-          <Lock className="w-3 h-3" aria-hidden="true" />
-          <span>Área do barbeiro</span>
-        </button>
+        <div className="flex items-center gap-1">
+          {!isInstalled && (
+            <button
+              type="button"
+              onClick={() => {
+                if (onOpenInstallPage) {
+                  onOpenInstallPage();
+                } else {
+                  void handleOpenInstallFlow(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#71717A] hover:text-[#111215] hover:bg-black/5 transition-colors cursor-pointer"
+            >
+              <Download className="w-3 h-3" aria-hidden="true" />
+              <span>Baixar aplicativo</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenAdmin}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#A1A1AA] hover:text-[#111215] hover:bg-black/5 transition-colors cursor-pointer"
+          >
+            <Lock className="w-3 h-3" aria-hidden="true" />
+            <span>Área do barbeiro</span>
+          </button>
+        </div>
       </footer>
 
       {/* Mobile Floating Sticky Bottom CTA */}
@@ -1125,6 +1229,15 @@ export function CatalogView({
         onClose={() => setMyBookingsOpen(false)}
         shopConfig={shopConfig}
         shopProfile={shopProfile}
+      />
+
+      <InstallAppModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        shopProfile={shopProfile}
+        highlightNotifications={installModalHighlightNotif}
+        onOpenFullDownloadPage={onOpenInstallPage}
+        onPushSubscribed={() => setGeneralPushSubscribed(true)}
       />
     </div>
   );

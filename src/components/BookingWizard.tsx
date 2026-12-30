@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Download,
   ExternalLink,
   Loader2,
   MapPin,
@@ -36,6 +37,8 @@ import {
   type BookingRecord,
   type SlotRecord,
 } from '../services/firestoreService';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { InstallAppModal } from './InstallAppModal';
 import {
   buildBookingWhatsAppMessage,
   buildBookingWhatsAppUrl,
@@ -131,6 +134,8 @@ export function BookingWizard({
   const [showServicePicker, setShowServicePicker] = useState<boolean>(
     selectedServiceIds.length === 0
   );
+  const { isInstallable, isInstalled, install: triggerPwaInstall } = usePWAInstall();
+  const [installModalOpen, setInstallModalOpen] = useState<boolean>(false);
   const [notifState, setNotifState] = useState<BrowserNotificationState>(() =>
     getBrowserNotificationState()
   );
@@ -624,10 +629,19 @@ export function BookingWizard({
                       </button>
                     </>
                   ) : notifState.needsIosInstall ? (
-                    <p className="text-xs text-[#52525B] bg-white rounded-xl border border-[#E5E7EB] px-3 py-2 leading-relaxed">
-                      No iPhone, toque em <strong className="text-[#111215]">Compartilhar</strong> →{' '}
-                      <strong className="text-[#111215]">Adicionar à Tela de Início</strong> para liberar notificações mesmo com o site fechado, ou use o botão <strong className="text-[#111215]">Agenda do celular (.ics)</strong> abaixo.
-                    </p>
+                    <div className="w-full space-y-2">
+                      <p className="text-xs text-[#52525B] bg-white rounded-xl border border-[#E5E7EB] px-3 py-2 leading-relaxed">
+                        No iPhone, instale o aplicativo na <strong className="text-[#111215]">Tela de Início</strong> para liberar notificações mesmo fechado, ou salve na Agenda abaixo.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setInstallModalOpen(true)}
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-[#111215] hover:bg-[#27272A] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        Ver passo a passo no iPhone
+                      </button>
+                    </div>
                   ) : notifState.supported ? (
                     <button
                       type="button"
@@ -668,6 +682,23 @@ export function BookingWizard({
                         : 'Ativar notificação (mesmo fora do site)'}
                     </button>
                   ) : null}
+
+                  {!isInstalled && !notifState.needsIosInstall && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (isInstallable) {
+                          const accepted = await triggerPwaInstall();
+                          if (accepted) return;
+                        }
+                        setInstallModalOpen(true);
+                      }}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D4D4D8] bg-white hover:bg-[#F4F5F7] text-xs font-semibold text-[#111215] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      Baixar App
+                    </button>
+                  )}
                 </div>
 
                 {notifFeedback && (
@@ -743,6 +774,13 @@ export function BookingWizard({
             </button>
           </motion.div>
         </main>
+
+        <InstallAppModal
+          open={installModalOpen}
+          onClose={() => setInstallModalOpen(false)}
+          shopProfile={shopProfile}
+          highlightNotifications={true}
+        />
       </div>
     );
   }

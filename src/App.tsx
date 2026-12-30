@@ -32,14 +32,19 @@ import {
   type ClientBrowserReminder,
 } from './utils/browserNotifications';
 
+import { OfflineIndicator } from './components/OfflineIndicator';
+
 const BookingWizard = lazy(() =>
   import('./components/BookingWizard').then((m) => ({ default: m.BookingWizard }))
 );
 const AdminPanel = lazy(() =>
   import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
 );
+const InstallAppPage = lazy(() =>
+  import('./components/InstallAppPage').then((m) => ({ default: m.InstallAppPage }))
+);
 
-type AppView = 'catalog' | 'booking' | 'admin';
+type AppView = 'catalog' | 'booking' | 'admin' | 'install';
 
 const VIEW_TRANSITION = {
   duration: 0.2,
@@ -60,6 +65,34 @@ function isAdminUrl(): boolean {
   );
 }
 
+function isInstallUrl(): boolean {
+  const path = window.location.pathname.toLowerCase().replace(/\/+$/, '');
+  const hash = window.location.hash.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    path === '/baixar' ||
+    path === '/instalar' ||
+    path === '/app' ||
+    hash === '#baixar' ||
+    hash === '#instalar' ||
+    params.has('baixar') ||
+    params.has('instalar')
+  );
+}
+
+function resolveInitialView(): AppView {
+  if (isAdminUrl()) return 'admin';
+  if (isInstallUrl()) return 'install';
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('agendar')) return 'booking';
+  return 'catalog';
+}
+
+function hasMyBookingsShortcutParam(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  return params.has('meu-agendamento');
+}
+
 function ViewLoadingFallback({ label }: { label: string }) {
   return (
     <div className="min-h-screen bg-[#F4F5F7] flex flex-col items-center justify-center gap-3 p-6 text-[#52525B]">
@@ -70,7 +103,8 @@ function ViewLoadingFallback({ label }: { label: string }) {
 }
 
 export default function App() {
-  const [view, setView] = useState<AppView>(() => (isAdminUrl() ? 'admin' : 'catalog'));
+  const [view, setView] = useState<AppView>(() => resolveInitialView());
+  const [openMyBookingsOnLoad] = useState<boolean>(() => hasMyBookingsShortcutParam());
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
 
   const [shopProfile, setShopProfile] = useState<ShopProfileData>(DEFAULT_SHOP_PROFILE);
@@ -134,18 +168,24 @@ export default function App() {
       setPlans(items);
     });
 
-    const onHashChange = () => {
+    const syncRouteFromLocation = () => {
       if (isAdminUrl()) {
         setView('admin');
+      } else if (isInstallUrl()) {
+        setView('install');
+      } else {
+        setView((prev) => (prev === 'admin' || prev === 'install' ? 'catalog' : prev));
       }
     };
-    window.addEventListener('hashchange', onHashChange);
+    window.addEventListener('hashchange', syncRouteFromLocation);
+    window.addEventListener('popstate', syncRouteFromLocation);
     return () => {
       unsubProfile();
       unsubConfig();
       unsubServices();
       unsubPlans();
-      window.removeEventListener('hashchange', onHashChange);
+      window.removeEventListener('hashchange', syncRouteFromLocation);
+      window.removeEventListener('popstate', syncRouteFromLocation);
     };
   }, []);
 
@@ -157,6 +197,44 @@ export default function App() {
       return next.length === prev.length ? prev : next;
     });
   }, [services]);
+
+  const cleanRouteToRoot = () => {
+    const url = new URL(window.location.href);
+    let dirty = false;
+
+    const lowerHash = url.hash.toLowerCase();
+    if (
+      lowerHash === '#admin' ||
+      lowerHash === '#painel' ||
+      lowerHash === '#baixar' ||
+      lowerHash === '#instalar'
+    ) {
+      url.hash = '';
+      dirty = true;
+    }
+    for (const key of ['admin', 'painel', 'baixar', 'instalar', 'agendar', 'meu-agendamento']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        dirty = true;
+      }
+    }
+    const lowerPath = url.pathname.toLowerCase().replace(/\/+$/, '');
+    if (
+      lowerPath.endsWith('/admin') ||
+      lowerPath.endsWith('/painel') ||
+      lowerPath === '/baixar' ||
+      lowerPath === '/instalar' ||
+      lowerPath === '/app'
+    ) {
+      url.pathname =
+        url.pathname.replace(/\/(admin|painel|baixar|instalar|app)\/?$/i, '') || '/';
+      dirty = true;
+    }
+    if (dirty) {
+      const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(null, '', cleanUrl || '/');
+    }
+  };
 
   const handleToggleService = (serviceId: string) => {
     setSelectedServiceIds((prev) =>
@@ -172,6 +250,9 @@ export default function App() {
         prev.includes(preselectId) ? prev : [...prev, preselectId]
       );
     }
+    if (view === 'install') {
+      cleanRouteToRoot();
+    }
     setView('booking');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -180,6 +261,23 @@ export default function App() {
     if (resetSelection) {
       setSelectedServiceIds([]);
     }
+    cleanRouteToRoot();
+    setView('catalog');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenInstallPage = () => {
+    try {
+      window.history.pushState(null, '', '/baixar');
+    } catch {
+      window.location.hash = '#baixar';
+    }
+    setView('install');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBackFromInstall = () => {
+    cleanRouteToRoot();
     setView('catalog');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -193,27 +291,7 @@ export default function App() {
   };
 
   const handleBackFromAdmin = () => {
-    const url = new URL(window.location.href);
-    let dirty = false;
-
-    if (url.hash.toLowerCase() === '#admin' || url.hash.toLowerCase() === '#painel') {
-      url.hash = '';
-      dirty = true;
-    }
-    if (url.searchParams.has('admin') || url.searchParams.has('painel')) {
-      url.searchParams.delete('admin');
-      url.searchParams.delete('painel');
-      dirty = true;
-    }
-    const lowerPath = url.pathname.toLowerCase();
-    if (lowerPath.endsWith('/admin') || lowerPath.endsWith('/painel')) {
-      url.pathname = url.pathname.replace(/\/(admin|painel)$/i, '') || '/';
-      dirty = true;
-    }
-    if (dirty) {
-      const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
-      window.history.replaceState(null, '', cleanUrl || '/');
-    }
+    cleanRouteToRoot();
     setView('catalog');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -239,7 +317,28 @@ export default function App() {
                 onToggleService={handleToggleService}
                 onStartBooking={handleStartBooking}
                 onOpenAdmin={handleOpenAdmin}
+                onOpenInstallPage={handleOpenInstallPage}
+                initialOpenMyBookings={openMyBookingsOnLoad}
               />
+            </motion.div>
+          )}
+
+          {view === 'install' && (
+            <motion.div
+              key="install"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={VIEW_TRANSITION}
+            >
+              <Suspense fallback={<ViewLoadingFallback label="Carregando página do aplicativo..." />}>
+                <InstallAppPage
+                  shopProfile={shopProfile}
+                  shopConfig={shopConfig}
+                  onGoToCatalog={handleBackFromInstall}
+                  onStartBooking={() => handleStartBooking()}
+                />
+              </Suspense>
             </motion.div>
           )}
 
@@ -323,6 +422,8 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        <OfflineIndicator />
       </MotionConfig>
     </ErrorBoundary>
   );

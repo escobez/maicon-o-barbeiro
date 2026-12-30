@@ -122,6 +122,7 @@ import {
 } from '../utils/browserNotifications';
 import { computeQuickTripleSummary } from '../utils/financialMetrics';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { AdminAppShareCard } from './AdminAppShareCard';
 import { AdminCatalogManager } from './AdminCatalogManager';
 import { AdminFinancialDashboard } from './AdminFinancialDashboard';
 import { AdminPhotoManager } from './AdminPhotoManager';
@@ -2769,6 +2770,9 @@ export function AdminPanel({
                     )}
                   </div>
                 </section>
+
+                {/* 1B-2. Aplicativo para Clientes (Link direto + QR Code imprimível) */}
+                <AdminAppShareCard shopProfile={shopProfile} />
 
                 {/* 1C. Notificações Push em Segundo Plano (Fora do Site) */}
                 <section

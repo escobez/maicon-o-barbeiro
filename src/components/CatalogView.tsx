@@ -392,7 +392,7 @@ export function CatalogView({
                 </span>
               </button>
 
-              {!isInstalled && (
+              {!isInstalled && (pushCardDismissed || generalPushSubscribed) && (
                 <button
                   type="button"
                   onClick={() => void handleOpenInstallFlow(false)}
@@ -626,21 +626,13 @@ export function CatalogView({
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveFilter(tab.id)}
-                  className={`relative px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     active
-                      ? 'text-white'
+                      ? 'bg-[#111215] text-white shadow-2xs'
                       : 'text-[#52525B] hover:text-[#111215] hover:bg-[#F4F5F7]'
                   }`}
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="catalog-active-tab"
-                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                      className="absolute inset-0 rounded-lg bg-[#111215]"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="relative z-10">{tab.label}</span>
+                  {tab.label}
                 </button>
               );
             })}

@@ -39,7 +39,7 @@ export function InstallAppModal({
   onOpenFullDownloadPage,
   onPushSubscribed,
 }: InstallAppModalProps) {
-  const { isInstallable, isInstalled, isIOS, platform, inAppBrowser, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isIOS, inAppBrowser, install } = usePWAInstall();
   const [installing, setInstalling] = useState(false);
   const [installFeedback, setInstallFeedback] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
@@ -331,26 +331,26 @@ export function InstallAppModal({
                         role="tab"
                         aria-selected={guideTab === 'android'}
                         onClick={() => setGuideTab('android')}
-                        className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[40px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                           guideTab === 'android'
                             ? 'bg-white text-[#111215] shadow-2xs'
                             : 'text-[#52525B] hover:text-[#111215]'
                         }`}
                       >
-                        Android {platform === 'android' ? '(seu aparelho)' : ''}
+                        Android
                       </button>
                       <button
                         type="button"
                         role="tab"
                         aria-selected={guideTab === 'ios'}
                         onClick={() => setGuideTab('ios')}
-                        className={`min-h-[40px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[40px] px-2.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                           guideTab === 'ios'
                             ? 'bg-white text-[#111215] shadow-2xs'
                             : 'text-[#52525B] hover:text-[#111215]'
                         }`}
                       >
-                        iPhone / iPad {isIOS ? '(seu aparelho)' : ''}
+                        iPhone / iPad
                       </button>
                     </div>
 

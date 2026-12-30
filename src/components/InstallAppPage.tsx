@@ -218,14 +218,16 @@ export function InstallAppPage({
                 Instale direto na tela inicial do seu celular para agendar cortes em segundos e receber lembretes e avisos mesmo com o aparelho bloqueado.
               </p>
 
-              <div className="mt-3 flex flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-xs text-white/75">
+              <div className="mt-3 flex flex-col sm:flex-row sm:flex-wrap items-center justify-center sm:justify-start gap-x-3 gap-y-1 text-xs text-white/75">
                 <span className="inline-flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   {liveStatus.label}
                 </span>
-                <span aria-hidden="true">·</span>
+                <span className="hidden sm:inline" aria-hidden="true">
+                  ·
+                </span>
                 <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                  <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   {shopProfile.addressShort}
                 </span>
               </div>
@@ -424,26 +426,26 @@ export function InstallAppPage({
                         role="tab"
                         aria-selected={guideTab === 'android'}
                         onClick={() => setGuideTab('android')}
-                        className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[42px] px-2.5 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                           guideTab === 'android'
                             ? 'bg-white text-[#111215] shadow-2xs'
                             : 'text-[#52525B] hover:text-[#111215]'
                         }`}
                       >
-                        Android {platform === 'android' ? '· Seu celular' : ''}
+                        Android
                       </button>
                       <button
                         type="button"
                         role="tab"
                         aria-selected={guideTab === 'ios'}
                         onClick={() => setGuideTab('ios')}
-                        className={`min-h-[42px] rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[42px] px-2.5 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                           guideTab === 'ios'
                             ? 'bg-white text-[#111215] shadow-2xs'
                             : 'text-[#52525B] hover:text-[#111215]'
                         }`}
                       >
-                        iPhone / iPad {isIOS ? '· Seu celular' : ''}
+                        iPhone / iPad
                       </button>
                     </div>
 
@@ -502,7 +504,7 @@ export function InstallAppPage({
                             <p className="text-sm font-semibold text-[#111215] inline-flex items-center gap-1.5">
                               {isInstallable
                                 ? 'Clique em "Baixar e Instalar Aplicativo" acima'
-                                : 'Abra o menu do Chrome (⋮)'}
+                                : 'Abra o menu do Chrome'}
                               {!isInstallable && (
                                 <MoreVertical
                                   className="w-4 h-4 text-[#111215]"
